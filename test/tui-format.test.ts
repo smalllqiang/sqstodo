@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Todo } from '../src/domain/todo.js';
 import {
   countTodos,
+  formatTodoSchedule,
   filterTodos,
   truncateToWidth,
 } from '../src/tui/format.js';
@@ -13,6 +14,9 @@ function todo(id: number, completed: boolean): Todo {
     title: `Todo ${id}`,
     description: '',
     completed,
+    startTime: null,
+    endTime: null,
+    repeatInterval: null,
     tags: [],
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -46,4 +50,27 @@ test('truncateToWidth accounts for wide characters and collapses whitespace', ()
   assert.equal(truncateToWidth('abc', 0), '');
   assert.equal(truncateToWidth('', 5), '');
   assert.equal(truncateToWidth('abc', 3), 'abc');
+});
+
+test('formatTodoSchedule shows the configured start, end and repeat interval', () => {
+  assert.equal(
+    formatTodoSchedule({
+      startTime: '2026-12-19T09:00',
+      endTime: '2026-12-20T21:00',
+      repeatInterval: 7,
+    }),
+    '开始 2026-12-19 09:00 · 结束 2026-12-20 21:00 · 每 7 天',
+  );
+  assert.equal(
+    formatTodoSchedule({
+      startTime: null,
+      endTime: '2026-12-20T21:00',
+      repeatInterval: null,
+    }),
+    '结束 2026-12-20 21:00',
+  );
+  assert.equal(
+    formatTodoSchedule({ startTime: null, endTime: null, repeatInterval: null }),
+    '（无）',
+  );
 });

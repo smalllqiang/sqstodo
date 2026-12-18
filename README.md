@@ -8,8 +8,9 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 
 - Todo 的新增、查询、修改、删除（CRUD）
 - 标签（tags）：可为 Todo 添加多个标签，支持按标签循环筛选、布尔表达式筛选和标签统计
+- 时间计划：可选设置开始时间、结束时间和循环间隔；带循环间隔的 Todo 完成后自动顺延到下一次
 - SQLite 持久化，默认数据库文件为 `data/todos.db`
-- TUI 中支持新增、编辑、切换完成状态、删除（带确认）、全部/待办/已完成筛选、标签筛选（单标签与布尔表达式）、刷新
+- TUI 中支持新增、编辑、切换完成状态、设置时间计划、删除（带确认）、全部/待办/已完成筛选、标签筛选（单标签与布尔表达式）、刷新
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - 后端参数校验和统一的 JSON 错误格式
 - 列表分页窗口：待办较多时自动滚动，并提示上方/下方剩余项数
@@ -69,7 +70,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | `f` | 打开标签表达式筛选输入框 |
 | `空格` | 切换选中 Todo 的完成状态 |
 | `a` | 新增 Todo |
-| `e` | 编辑选中的 Todo（标题、描述和标签） |
+| `e` | 编辑选中的 Todo（标题、描述、标签、开始时间、结束时间和循环间隔） |
 | `d` | 删除选中的 Todo，需要再次确认 |
 | `r` | 从后端重新加载列表 |
 | `q` | 退出 TUI |
@@ -78,10 +79,10 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 | 按键 | 作用 |
 | --- | --- |
-| `Tab` / `↑` / `↓` | 在标题、描述和标签字段间切换 |
+| `Tab` / `↑` / `↓` | 在标题、描述、标签、开始时间、结束时间、循环间隔字段间切换 |
 | `←` / `→`、`Home` / `End` | 在输入框内移动光标 |
 | `Backspace` / `Delete` | 删除光标前/后的字符 |
-| `Enter` | 在标题字段进入描述字段；在描述或标签字段保存 |
+| `Enter` | 在标题字段进入描述字段；在其他字段保存（其余字段可用 `Tab` 访问） |
 | `Esc` | 取消并返回列表 |
 
 在删除确认框中，`y` 或 `Enter` 确认删除，`n` 或 `Esc` 取消。
@@ -99,6 +100,25 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 上述表达式表示：带有标签 `1` 和标签 `2`，或者不带标签 `3` 的 Todo。标签名按空白和括号分词，因此包含空白、括号或 `AND` / `OR` / `NOT` 的标签无法在表达式中使用（仍可用 `t` 循环筛选）。表达式筛选与 `t` 的单标签循环筛选互斥，使用其中一个会清除另一个。
 
 标签字段使用逗号（半角 `,` 或全角 `，`）分隔，例如 `工作, 紧急`。首尾空白会被去除，空标签和重复标签会被忽略。
+
+### 开始时间、结束时间和循环间隔
+
+开始时间、结束时间和循环间隔都是可选的：
+
+- 开始时间和结束时间精确到分，TUI 中输入 `YYYY-MM-DD HH:mm`（例如 `2026-12-19 09:00`）；API 还接受 `YYYY-MM-DDTHH:mm` 和 `YYYYMMDDHHmm`，统一保存为 `YYYY-MM-DDTHH:mm`（不带时区的本地时间）
+- 循环间隔是正整数天数（1 到 36500），TUI 中直接填写天数
+- 设置循环间隔时，开始时间和结束时间至少要填写一个；两者都为空时不能设置循环间隔
+
+带循环间隔的 Todo 被完成时不会进入“已完成”，而是把循环间隔直接加到已有的时间上：
+
+```text
+循环间隔 7 天
+开始时间 2026-12-19 09:00，结束时间 2026-12-20 21:00
+完成后
+开始时间 2026-12-26 09:00，结束时间 2026-12-27 21:00
+```
+
+只设置了开始时间或结束时间时，只顺延存在的那一个。TUI 中按 `空格` 完成这类 Todo 后会提示“已按循环间隔顺延”。
 
 说明：
 
@@ -120,7 +140,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 ## HTTP API
 
-所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。时间字段是 UTC 的 ISO 8601 字符串。
+所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。`createdAt` / `updatedAt` 是 UTC 的 ISO 8601 字符串；`startTime` / `endTime` 是不带时区的本地时间，格式为 `YYYY-MM-DDTHH:mm`（精确到分）。
 
 ### 接口一览
 
@@ -145,6 +165,9 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
       "title": "买牛奶",
       "description": "两盒",
       "completed": false,
+      "startTime": "2026-12-19T09:00",
+      "endTime": "2026-12-20T21:00",
+      "repeatInterval": 7,
       "tags": ["生活"],
       "createdAt": "2026-12-18T17:58:16.196Z",
       "updatedAt": "2026-12-18T17:58:16.196Z"
@@ -163,6 +186,9 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 {
   "title": "买牛奶",
   "description": "两盒",
+  "startTime": "2026-12-19 09:00",
+  "endTime": "2026-12-20 21:00",
+  "repeatInterval": 7,
   "tags": ["生活", "紧急"]
 }
 ```
@@ -170,6 +196,11 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 - `title` 必填，字符串，去除首尾空白后不能为空，最多 200 个字符（按 Unicode 码点计数）
 - `description` 可选，字符串，默认空字符串，去除首尾空白后最多 2000 个字符
 - `tags` 可选，字符串数组，默认空数组；每个标签去除首尾空白后不能为空、最多 50 个字符，去重后最多 20 个标签，顺序保持不变
+- `startTime` 可选，字符串或 `null`，开始时间，精确到分
+- `endTime` 可选，字符串或 `null`，结束时间，精确到分
+- `repeatInterval` 可选，正整数或 `null`，循环间隔天数（1 到 36500）；不设置时为 `null`
+- 时间可写成 `YYYY-MM-DD HH:mm`、`YYYY-MM-DDTHH:mm` 或 `YYYYMMDDHHmm`，响应中统一为 `YYYY-MM-DDTHH:mm`
+- 设置 `repeatInterval` 时 `startTime` 和 `endTime` 至少要有一个，否则返回校验错误
 - 不接受未列出的字段
 
 ### 修改 Todo
@@ -181,6 +212,9 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
   "title": "买两盒牛奶",
   "description": "全脂",
   "completed": true,
+  "startTime": "2026-12-19 09:00",
+  "endTime": null,
+  "repeatInterval": 7,
   "tags": ["生活", "已完成采购"]
 }
 ```
@@ -188,6 +222,9 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 - 未提供的字段保持不变
 - `completed` 必须是布尔值
 - `tags` 会整体替换原有标签；传 `[]` 可清空标签
+- `startTime` / `endTime` 传 `null` 可清空对应时间，传字符串会覆盖原时间
+- `repeatInterval` 传 `null` 可取消循环，传正整数表示每 N 天循环一次
+- 带循环间隔的 Todo 收到 `completed: true` 时，不会变为已完成，而是把 `repeatInterval` 天直接加到已有的开始/结束时间上，响应中的 `completed` 仍为 `false`
 - 不接受未列出的字段，空对象 `{}` 会被拒绝
 
 `GET /api/tags` 的响应按使用数量倒序、标签名升序排列：
@@ -267,6 +304,9 @@ CREATE TABLE IF NOT EXISTS todos (
   title TEXT NOT NULL CHECK (length(trim(title)) > 0),
   description TEXT NOT NULL DEFAULT '',
   completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+  start_time TEXT,
+  end_time TEXT,
+  repeat_interval INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -281,7 +321,7 @@ CREATE TABLE IF NOT EXISTS todo_tags (
 CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 ```
 
-标签单独存放在 `todo_tags` 表中，`position` 保留标签顺序。旧数据库在启动时会自动创建该表，已有 Todo 的标签为空数组。数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
+标签单独存放在 `todo_tags` 表中，`position` 保留标签顺序。旧数据库在启动时会自动创建该表，并为 `todos` 表补充 `start_time`、`end_time`、`repeat_interval` 列；已有 Todo 的标签为空数组，新增时间字段为 `NULL`。数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
 
 ## 项目结构
 
@@ -291,7 +331,7 @@ src/
   config.ts               环境变量解析
   shutdown.ts             SIGINT/SIGTERM 处理与退出码
   domain/
-    todo.ts               Todo 类型、校验、筛选解析
+    todo.ts               Todo 类型、校验、筛选解析、时间格式与循环顺延计算
     tag-filter.ts         标签布尔表达式解析与求值
   backend/
     todo-store.ts         node:sqlite 数据访问层
@@ -334,7 +374,7 @@ test/
 这是先完成后端 CRUD 和简易 TUI 的第一阶段版本，目前：
 
 - 单用户、无鉴权、无多设备同步；
-- TUI 只管理标题、描述、标签和完成状态，没有截止日期、优先级；
+- TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间是不带时区的本地时间，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
 - 没有提供浏览器 Web 界面或 CORS 支持。
 

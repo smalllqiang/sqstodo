@@ -16,6 +16,7 @@ import {
   collectTags,
   countTodos,
   filterTodos,
+  formatTodoSchedule,
   getErrorMessage,
   truncateToWidth,
 } from './format.js';
@@ -31,8 +32,8 @@ type FormState =
 
 const MAX_ITEM_WINDOW = 7;
 // Borders, header, tabs, scroll hints, detail, status and key hints add up to
-// 16 rows in the list screen.
-const CHROME_ROWS = 16;
+// 17 rows in the list screen.
+const CHROME_ROWS = 17;
 
 function useTerminalSize(): { columns: number; rows: number } {
   const [size, setSize] = useState({
@@ -178,7 +179,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
       setTodos((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
-      setNotice(updated.completed ? '已标记为完成' : '已恢复为待办');
+      if (todo.repeatInterval !== null && !todo.completed && !updated.completed) {
+        setNotice('已按循环间隔顺延');
+      } else {
+        setNotice(updated.completed ? '已标记为完成' : '已恢复为待办');
+      }
     } catch (error) {
       setErrorMessage(`更新失败：${getErrorMessage(error)}`);
     } finally {
@@ -246,6 +251,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
       title: input.title,
       description: input.description,
       tags: input.tags,
+      startTime: input.startTime ?? null,
+      endTime: input.endTime ?? null,
+      repeatInterval: input.repeatInterval ?? null,
     });
     setTodos((current) =>
       current.map((todo) => (todo.id === updated.id ? updated : todo)),
@@ -377,6 +385,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
                 title: form.todo.title,
                 description: form.todo.description,
                 tags: form.todo.tags,
+                startTime: form.todo.startTime,
+                endTime: form.todo.endTime,
+                repeatInterval: form.todo.repeatInterval,
               }
             : undefined
         }
@@ -410,6 +421,12 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const description = selectedTodo?.description
     ? truncateToWidth(selectedTodo.description, Math.max(10, contentWidth - 8))
     : '（无）';
+  const schedule = selectedTodo !== null ? formatTodoSchedule(selectedTodo) : '（无）';
+  const hasSchedule =
+    selectedTodo !== null &&
+    (selectedTodo.startTime !== null ||
+      selectedTodo.endTime !== null ||
+      selectedTodo.repeatInterval !== null);
   const emptyMessage = loading
     ? '正在加载…'
     : !hasLoaded
@@ -519,9 +536,16 @@ export function App({ api, apiBaseUrl }: AppProps) {
               <Text bold>描述 </Text>
               <Text dimColor>{description}</Text>
             </Text>
+            <Text wrap="truncate-end">
+              <Text bold>时间 </Text>
+              <Text dimColor={!hasSchedule}>
+                {truncateToWidth(schedule, Math.max(10, contentWidth - 5))}
+              </Text>
+            </Text>
           </>
         ) : (
           <>
+            <Text> </Text>
             <Text> </Text>
             <Text> </Text>
           </>

@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { render } from 'ink-testing-library';
-import type { CreateTodoInput, Todo, TodoFilter, UpdateTodoInput } from '../src/domain/todo.js';
+import {
+  addDaysToTodoTime,
+  type CreateTodoInput,
+  type Todo,
+  type TodoFilter,
+  type UpdateTodoInput,
+} from '../src/domain/todo.js';
 import { App } from '../src/tui/App.js';
 import type { TodoApi } from '../src/tui/api-client.js';
 import { filterTodos } from '../src/tui/format.js';
@@ -35,6 +41,9 @@ class FakeTodoApi implements TodoApi {
       title: input.title,
       description: input.description,
       completed: false,
+      startTime: input.startTime ?? null,
+      endTime: input.endTime ?? null,
+      repeatInterval: input.repeatInterval ?? null,
       tags: [...(input.tags ?? [])],
       createdAt: now,
       updatedAt: now,
@@ -49,11 +58,30 @@ class FakeTodoApi implements TodoApi {
     if (index < 0 || current === undefined) {
       throw new Error('Todo 不存在');
     }
+    const startTime =
+      input.startTime === undefined ? current.startTime : input.startTime;
+    const endTime = input.endTime === undefined ? current.endTime : input.endTime;
+    const repeatInterval =
+      input.repeatInterval === undefined
+        ? current.repeatInterval
+        : input.repeatInterval;
+    const completed = input.completed ?? current.completed;
+    const updatesRecurrence =
+      input.completed === true && repeatInterval !== null;
     const updated: Todo = {
       ...current,
       title: input.title ?? current.title,
       description: input.description ?? current.description,
-      completed: input.completed ?? current.completed,
+      completed: updatesRecurrence ? false : completed,
+      startTime:
+        updatesRecurrence && startTime !== null
+          ? addDaysToTodoTime(startTime, repeatInterval)
+          : startTime,
+      endTime:
+        updatesRecurrence && endTime !== null
+          ? addDaysToTodoTime(endTime, repeatInterval)
+          : endTime,
+      repeatInterval,
       tags: input.tags === undefined ? current.tags : [...input.tags],
     };
     this.todos[index] = updated;
@@ -217,6 +245,9 @@ test('TUI waits for a successful initial load before allowing mutations', async 
       title: '既有待办 A',
       description: '',
       completed: false,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -226,6 +257,9 @@ test('TUI waits for a successful initial load before allowing mutations', async 
       title: '既有待办 B',
       description: '',
       completed: true,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -424,6 +458,9 @@ test('TUI applies and clears a boolean tag filter expression', async () => {
       title: '甲乙',
       description: '',
       completed: false,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: ['1', '2'],
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -433,6 +470,9 @@ test('TUI applies and clears a boolean tag filter expression', async () => {
       title: '只有三',
       description: '',
       completed: false,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: ['3'],
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -442,6 +482,9 @@ test('TUI applies and clears a boolean tag filter expression', async () => {
       title: '无标签',
       description: '',
       completed: false,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: [],
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -451,6 +494,9 @@ test('TUI applies and clears a boolean tag filter expression', async () => {
       title: '只有一',
       description: '',
       completed: false,
+      startTime: null,
+      endTime: null,
+      repeatInterval: null,
       tags: ['1'],
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -517,6 +563,84 @@ test('TUI applies and clears a boolean tag filter expression', async () => {
         frame.includes('甲乙'),
       '清除标签表达式筛选',
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI creates a recurring todo and shifts its times when toggled complete', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('每周例会');
+    await waitForText(view, '每周例会');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+
+    // description -> tags -> startTime -> endTime -> repeatInterval
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('2026-12-19 09:00');
+    await waitForText(view, '2026-12-19 09:00');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('2026-12-20 21:00');
+    await waitForText(view, '2026-12-20 21:00');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('7');
+    await sleep(20);
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+
+    const created = api.todos[0];
+    assert.equal(created?.startTime, '2026-12-19T09:00');
+    assert.equal(created?.endTime, '2026-12-20T21:00');
+    assert.equal(created?.repeatInterval, 7);
+    await waitForText(view, '开始 2026-12-19 09:00 · 结束 2026-12-20 21:00 · 每 7 天');
+
+    view.stdin.write(' ');
+    await waitForText(view, '已按循环间隔顺延');
+    assert.equal(api.todos[0]?.completed, false);
+    assert.equal(api.todos[0]?.startTime, '2026-12-26T09:00');
+    assert.equal(api.todos[0]?.endTime, '2026-12-27T21:00');
+    await waitForText(view, '开始 2026-12-26 09:00 · 结束 2026-12-27 21:00 · 每 7 天');
+    assert.match(stripAnsi(view.lastFrame() ?? ''), /已完成 0/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI rejects a repeat interval without start or end time', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('缺时间');
+    await waitForText(view, '缺时间');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+
+    // description -> tags -> startTime -> endTime -> repeatInterval
+    for (let index = 0; index < 4; index++) {
+      view.stdin.write('\t');
+      await sleep(20);
+    }
+    view.stdin.write('7');
+    await sleep(20);
+    view.stdin.write('\r');
+    await waitForText(view, '设置循环间隔前请填写开始时间或结束时间');
+    assert.equal(api.todos.length, 0);
   } finally {
     view.unmount();
   }

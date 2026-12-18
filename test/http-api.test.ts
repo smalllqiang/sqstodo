@@ -89,6 +89,9 @@ test('POST creates a todo with normalized fields and a Location header', async (
   assert.equal(todo.title, '买牛奶');
   assert.equal(todo.description, '两盒');
   assert.equal(todo.completed, false);
+  assert.equal(todo.startTime, null);
+  assert.equal(todo.endTime, null);
+  assert.equal(todo.repeatInterval, null);
   assert.deepEqual(todo.tags, []);
   assert.match(todo.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.match(todo.updatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
@@ -249,7 +252,9 @@ test('updating a todo rejects invalid payloads and leaves the todo unchanged', a
   const cases: Array<{ body: unknown; details: Record<string, string> }> = [
     {
       body: {},
-      details: { body: '至少提供一个要修改的字段（title、description、completed、tags）' },
+      details: {
+        body: '至少提供一个要修改的字段（title、description、completed、tags、startTime、endTime、repeatInterval）',
+      },
     },
     { body: { title: ' ' }, details: { title: '标题不能为空' } },
     { body: { title: 12 }, details: { title: '标题必须是字符串' } },
@@ -378,6 +383,133 @@ test('invalid tags are rejected with field details', async () => {
   const postTags = await call('POST', '/api/tags', { tag: '工作' });
   assert.equal(postTags.status, 405);
   assert.equal(postTags.headers.get('allow'), 'GET');
+});
+
+test('schedule fields are normalized and recurring todos shift instead of completing', async () => {
+  const createdResponse = await call('POST', '/api/todos', {
+    title: '循环待办',
+    startTime: '2026-12-19 09:00',
+    endTime: '202612202100',
+    repeatInterval: 7,
+  });
+  assert.equal(createdResponse.status, 201);
+  const created = await readJson<Todo>(createdResponse);
+  assert.equal(created.startTime, '2026-12-19T09:00');
+  assert.equal(created.endTime, '2026-12-20T21:00');
+  assert.equal(created.repeatInterval, 7);
+  assert.equal(created.completed, false);
+
+  const completedResponse = await call('PATCH', `/api/todos/${created.id}`, {
+    completed: true,
+  });
+  assert.equal(completedResponse.status, 200);
+  const shifted = await readJson<Todo>(completedResponse);
+  assert.equal(shifted.completed, false);
+  assert.equal(shifted.startTime, '2026-12-26T09:00');
+  assert.equal(shifted.endTime, '2026-12-27T21:00');
+  assert.equal(shifted.repeatInterval, 7);
+
+  const activeResponse = await call('GET', '/api/todos?status=active');
+  assert.deepEqual(
+    describeTodoIds((await readJson<{ todos: Todo[] }>(activeResponse)).todos),
+    [created.id],
+  );
+  const completedList = await call('GET', '/api/todos?status=completed');
+  assert.deepEqual(await readJson<{ todos: Todo[] }>(completedList), { todos: [] });
+
+  const startOnlyResponse = await call('POST', '/api/todos', {
+    title: '只有开始时间',
+    startTime: '2026-01-01T08:30',
+    repeatInterval: 2,
+  });
+  const startOnly = await readJson<Todo>(startOnlyResponse);
+  assert.equal(startOnly.endTime, null);
+  const shiftedStart = await readJson<Todo>(
+    await call('PATCH', `/api/todos/${startOnly.id}`, { completed: true }),
+  );
+  assert.equal(shiftedStart.startTime, '2026-01-03T08:30');
+  assert.equal(shiftedStart.endTime, null);
+  assert.equal(shiftedStart.completed, false);
+
+  const endOnlyResponse = await call('POST', '/api/todos', {
+    title: '只有结束时间',
+    endTime: '2026-01-01T18:00',
+    repeatInterval: 3,
+  });
+  const endOnly = await readJson<Todo>(endOnlyResponse);
+  const shiftedEnd = await readJson<Todo>(
+    await call('PATCH', `/api/todos/${endOnly.id}`, { completed: true }),
+  );
+  assert.equal(shiftedEnd.startTime, null);
+  assert.equal(shiftedEnd.endTime, '2026-01-04T18:00');
+  assert.equal(shiftedEnd.completed, false);
+});
+
+test('schedule validation rejects bad formats and missing start/end for a repeat interval', async () => {
+  const cases: Array<{ body: unknown; details: Record<string, string> }> = [
+    {
+      body: { title: '缺时间', repeatInterval: 7 },
+      details: { repeatInterval: '没有开始时间或结束时间时不能设置循环间隔' },
+    },
+    {
+      body: { title: '非法开始时间', startTime: '2026-02-30 09:00' },
+      details: { startTime: '开始时间格式应为 YYYY-MM-DD HH:mm（精确到分）' },
+    },
+    {
+      body: { title: '带秒的结束时间', endTime: '2026-01-01 09:00:00' },
+      details: { endTime: '结束时间格式应为 YYYY-MM-DD HH:mm（精确到分）' },
+    },
+    {
+      body: { title: '循环间隔为零', startTime: '2026-01-01 09:00', repeatInterval: 0 },
+      details: { repeatInterval: '循环间隔必须是 1 到 36500 之间的整数（天）' },
+    },
+    {
+      body: { title: '循环间隔为小数', startTime: '2026-01-01 09:00', repeatInterval: 1.5 },
+      details: { repeatInterval: '循环间隔必须是 1 到 36500 之间的整数（天）' },
+    },
+    {
+      body: { title: '循环间隔为字符串', startTime: '2026-01-01 09:00', repeatInterval: '7' },
+      details: { repeatInterval: '循环间隔必须是 1 到 36500 之间的整数（天）' },
+    },
+  ];
+
+  for (const testCase of cases) {
+    const response = await call('POST', '/api/todos', testCase.body);
+    assert.equal(response.status, 400, JSON.stringify(testCase.body));
+    const body = await readJson<ApiErrorBody>(response);
+    assert.equal(body.error.code, 'VALIDATION_ERROR');
+    assert.deepEqual(body.error.details, testCase.details);
+  }
+
+  const recurring = await readJson<Todo>(
+    await call('POST', '/api/todos', {
+      title: '循环待办',
+      startTime: '2026-01-01T09:00',
+      repeatInterval: 1,
+    }),
+  );
+  const clearTimes = await call('PATCH', `/api/todos/${recurring.id}`, {
+    startTime: null,
+  });
+  assert.equal(clearTimes.status, 400);
+  assert.equal(
+    (await readJson<ApiErrorBody>(clearTimes)).error.details?.repeatInterval,
+    '没有开始时间或结束时间时不能设置循环间隔',
+  );
+
+  const stillThere = await readJson<Todo>(
+    await call('GET', `/api/todos/${recurring.id}`),
+  );
+  assert.equal(stillThere.startTime, '2026-01-01T09:00');
+
+  const cleared = await readJson<Todo>(
+    await call('PATCH', `/api/todos/${recurring.id}`, {
+      startTime: null,
+      repeatInterval: null,
+    }),
+  );
+  assert.equal(cleared.startTime, null);
+  assert.equal(cleared.repeatInterval, null);
 });
 
 test('JSON body handling rejects wrong content types, malformed JSON and oversized bodies', async () => {

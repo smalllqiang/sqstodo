@@ -8,6 +8,13 @@ import type {
   TodoTagCount,
   UpdateTodoInput,
 } from '../domain/todo.js';
+import {
+  ValidationError,
+  addDaysToTodoTime,
+  isValidRepeatInterval,
+  normalizeTodoTime,
+  recurrenceInvariantError,
+} from '../domain/todo.js';
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS todos (
@@ -15,6 +22,9 @@ const SCHEMA = `
     title TEXT NOT NULL CHECK (length(trim(title)) > 0),
     description TEXT NOT NULL DEFAULT '',
     completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+    start_time TEXT,
+    end_time TEXT,
+    repeat_interval INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -51,6 +61,12 @@ const TAG_LIST_QUERIES: Record<TodoFilter, string> = {
               ORDER BY created_at DESC, id DESC`,
 };
 
+const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['start_time', 'TEXT'],
+  ['end_time', 'TEXT'],
+  ['repeat_interval', 'INTEGER'],
+];
+
 type SqlRow = Record<string, unknown>;
 
 function rowToTodo(row: SqlRow, tags: string[]): Todo {
@@ -59,10 +75,43 @@ function rowToTodo(row: SqlRow, tags: string[]): Todo {
     title: String(row.title),
     description: String(row.description),
     completed: Number(row.completed) === 1,
+    startTime: row.start_time === null || row.start_time === undefined ? null : String(row.start_time),
+    endTime: row.end_time === null || row.end_time === undefined ? null : String(row.end_time),
+    repeatInterval:
+      row.repeat_interval === null || row.repeat_interval === undefined
+        ? null
+        : Number(row.repeat_interval),
     tags: [...tags],
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
+}
+
+function normalizeStoredTime(
+  value: string | null | undefined,
+  field: 'startTime' | 'endTime',
+  label: string,
+): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const normalized = normalizeTodoTime(value);
+  if (normalized === null) {
+    throw new ValidationError({
+      [field]: `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`,
+    });
+  }
+  return normalized;
+}
+
+function normalizeStoredRepeatInterval(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (!isValidRepeatInterval(value)) {
+    throw new ValidationError({ repeatInterval: '循环间隔必须是正整数（天）' });
+  }
+  return value;
 }
 
 function isTodoId(id: number): boolean {
@@ -85,19 +134,28 @@ export class TodoStore {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
     this.db.exec(SCHEMA);
+    this.migrateColumns();
   }
 
   create(input: CreateTodoInput): Todo {
     const now = new Date().toISOString();
+    const startTime = normalizeStoredTime(input.startTime, 'startTime', '开始时间');
+    const endTime = normalizeStoredTime(input.endTime, 'endTime', '结束时间');
+    const repeatInterval = normalizeStoredRepeatInterval(input.repeatInterval);
+    const recurrenceError = recurrenceInvariantError(startTime, endTime, repeatInterval);
+    if (recurrenceError !== null) {
+      throw new ValidationError({ repeatInterval: recurrenceError });
+    }
     let id: number;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = this.db
         .prepare(
-          `INSERT INTO todos (title, description, completed, created_at, updated_at)
-           VALUES (?, ?, 0, ?, ?)`,
+          `INSERT INTO todos
+             (title, description, completed, start_time, end_time, repeat_interval, created_at, updated_at)
+           VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
         )
-        .run(input.title, input.description, now, now);
+        .run(input.title, input.description, startTime, endTime, repeatInterval, now, now);
       id = Number(result.lastInsertRowid);
       this.insertTags(id, input.tags ?? []);
       this.db.exec('COMMIT');
@@ -154,29 +212,70 @@ export class TodoStore {
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      // Update only the supplied fields in one statement. This avoids a
-      // read-modify-write race when more than one process shares the database.
-      const assignments: string[] = [];
-      const values: Array<string | number> = [];
-      if (input.title !== undefined) {
-        assignments.push('title = ?');
-        values.push(input.title);
+      // BEGIN IMMEDIATE holds the write lock for the whole read-modify-write,
+      // so applying the recurrence shift is safe across processes.
+      const currentRow = this.db.prepare('SELECT * FROM todos WHERE id = ?').get(id);
+      if (currentRow === undefined) {
+        this.db.exec('ROLLBACK');
+        return undefined;
       }
-      if (input.description !== undefined) {
-        assignments.push('description = ?');
-        values.push(input.description);
+
+      const title = input.title !== undefined ? input.title : String(currentRow.title);
+      const description =
+        input.description !== undefined ? input.description : String(currentRow.description);
+      let completed =
+        input.completed !== undefined ? input.completed : Number(currentRow.completed) === 1;
+      let startTime =
+        input.startTime !== undefined
+          ? normalizeStoredTime(input.startTime, 'startTime', '开始时间')
+          : currentRow.start_time === null || currentRow.start_time === undefined
+            ? null
+            : String(currentRow.start_time);
+      let endTime =
+        input.endTime !== undefined
+          ? normalizeStoredTime(input.endTime, 'endTime', '结束时间')
+          : currentRow.end_time === null || currentRow.end_time === undefined
+            ? null
+            : String(currentRow.end_time);
+      const repeatInterval =
+        input.repeatInterval !== undefined
+          ? normalizeStoredRepeatInterval(input.repeatInterval)
+          : currentRow.repeat_interval === null || currentRow.repeat_interval === undefined
+            ? null
+            : Number(currentRow.repeat_interval);
+
+      const recurrenceError = recurrenceInvariantError(startTime, endTime, repeatInterval);
+      if (recurrenceError !== null) {
+        throw new ValidationError({ repeatInterval: recurrenceError });
       }
-      if (input.completed !== undefined) {
-        assignments.push('completed = ?');
-        values.push(input.completed ? 1 : 0);
+
+      if (input.completed === true && repeatInterval !== null) {
+        if (startTime !== null) {
+          startTime = addDaysToTodoTime(startTime, repeatInterval);
+        }
+        if (endTime !== null) {
+          endTime = addDaysToTodoTime(endTime, repeatInterval);
+        }
+        completed = false;
       }
-      assignments.push('updated_at = ?');
-      values.push(new Date().toISOString());
-      values.push(id);
 
       const result = this.db
-        .prepare(`UPDATE todos SET ${assignments.join(', ')} WHERE id = ?`)
-        .run(...values);
+        .prepare(
+          `UPDATE todos
+           SET title = ?, description = ?, completed = ?, start_time = ?, end_time = ?,
+               repeat_interval = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          title,
+          description,
+          completed ? 1 : 0,
+          startTime,
+          endTime,
+          repeatInterval,
+          new Date().toISOString(),
+          id,
+        );
       if (Number(result.changes) === 0) {
         this.db.exec('ROLLBACK');
         return undefined;
@@ -256,6 +355,16 @@ export class TodoStore {
   private replaceTags(todoId: number, tags: readonly string[]): void {
     this.db.prepare('DELETE FROM todo_tags WHERE todo_id = ?').run(todoId);
     this.insertTags(todoId, tags);
+  }
+
+  private migrateColumns(): void {
+    const rows = this.db.prepare('PRAGMA table_info(todos)').all();
+    const existing = new Set(rows.map((row) => String(row.name)));
+    for (const [name, definition] of TODO_COLUMN_MIGRATIONS) {
+      if (!existing.has(name)) {
+        this.db.exec(`ALTER TABLE todos ADD COLUMN ${name} ${definition}`);
+      }
+    }
   }
 
   close(): void {

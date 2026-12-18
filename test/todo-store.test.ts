@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { TodoStore } from '../src/backend/todo-store.js';
+import { ValidationError } from '../src/domain/todo.js';
 
 function titles(store: TodoStore, filter?: Parameters<TodoStore['list']>[0]): string[] {
   return store.list(filter).map((todo) => todo.title);
@@ -86,6 +87,9 @@ test('the SQLite file and parent directories persist across reopening', async ()
       assert.equal(loaded?.title, '持久化');
       assert.equal(loaded?.description, '重启后仍在');
       assert.equal(loaded?.completed, true);
+      assert.equal(loaded?.startTime, null);
+      assert.equal(loaded?.endTime, null);
+      assert.equal(loaded?.repeatInterval, null);
       assert.deepEqual(reopenedStore.list(), [loaded]);
     } finally {
       reopenedStore.close();
@@ -175,13 +179,115 @@ test('opening a database created before tags existed adds the tag table', async 
     try {
       const todo = store.list()[0];
       assert.equal(todo?.title, '旧待办');
+      assert.equal(todo?.startTime, null);
+      assert.equal(todo?.endTime, null);
+      assert.equal(todo?.repeatInterval, null);
       assert.deepEqual(todo?.tags, []);
       assert.deepEqual(store.update(todo!.id, { tags: ['迁移'] })?.tags, ['迁移']);
+      const scheduled = store.update(todo!.id, {
+        startTime: '2026-01-01 09:00',
+        endTime: '2026-01-02T21:00',
+        repeatInterval: 7,
+      });
+      assert.equal(scheduled?.startTime, '2026-01-01T09:00');
+      assert.equal(scheduled?.endTime, '2026-01-02T21:00');
+      assert.equal(scheduled?.repeatInterval, 7);
       assert.deepEqual(store.listTags(), [{ tag: '迁移', count: 1 }]);
     } finally {
       store.close();
     }
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('completing a recurring todo shifts its schedule instead of completing it', () => {
+  const store = new TodoStore(':memory:');
+  try {
+    const recurring = store.create({
+      title: '循环待办',
+      description: '',
+      startTime: '2026-12-19 09:00',
+      endTime: '2026-12-20 21:00',
+      repeatInterval: 7,
+    });
+    assert.equal(recurring.startTime, '2026-12-19T09:00');
+    assert.equal(recurring.endTime, '2026-12-20T21:00');
+
+    const shifted = store.update(recurring.id, { completed: true });
+    assert.equal(shifted?.completed, false);
+    assert.equal(shifted?.startTime, '2026-12-26T09:00');
+    assert.equal(shifted?.endTime, '2026-12-27T21:00');
+    assert.deepEqual(
+      store.list('completed').map((todo) => todo.id),
+      [],
+    );
+
+    const startOnly = store.create({
+      title: '只有开始时间',
+      description: '',
+      startTime: '2026-01-01T08:30',
+      repeatInterval: 2,
+    });
+    const shiftedStart = store.update(startOnly.id, { completed: true });
+    assert.equal(shiftedStart?.startTime, '2026-01-03T08:30');
+    assert.equal(shiftedStart?.endTime, null);
+    assert.equal(shiftedStart?.completed, false);
+
+    const endOnly = store.create({
+      title: '只有结束时间',
+      description: '',
+      endTime: '2026-01-01T18:00',
+      repeatInterval: 3,
+    });
+    const shiftedEnd = store.update(endOnly.id, { completed: true });
+    assert.equal(shiftedEnd?.startTime, null);
+    assert.equal(shiftedEnd?.endTime, '2026-01-04T18:00');
+    assert.equal(shiftedEnd?.completed, false);
+
+    // Without a repeat interval the normal completion behaviour is unchanged.
+    const normal = store.create({ title: '普通待办', description: '' });
+    assert.equal(store.update(normal.id, { completed: true })?.completed, true);
+  } finally {
+    store.close();
+  }
+});
+
+test('creating or updating a repeat interval requires at least one schedule time', () => {
+  const store = new TodoStore(':memory:');
+  try {
+    const expectRecurrenceError = (operation: () => unknown): void => {
+      assert.throws(operation, (error: unknown) => {
+        assert.ok(error instanceof ValidationError);
+        assert.equal(error.details.repeatInterval, '没有开始时间或结束时间时不能设置循环间隔');
+        return true;
+      });
+    };
+
+    expectRecurrenceError(() =>
+      store.create({
+        title: '缺时间',
+        description: '',
+        repeatInterval: 7,
+      }),
+    );
+
+    const recurring = store.create({
+      title: '循环待办',
+      description: '',
+      startTime: '2026-01-01T09:00',
+      repeatInterval: 7,
+    });
+    expectRecurrenceError(() => store.update(recurring.id, { startTime: null }));
+    assert.equal(store.get(recurring.id)?.startTime, '2026-01-01T09:00');
+
+    const cleared = store.update(recurring.id, {
+      startTime: null,
+      repeatInterval: null,
+    });
+    assert.equal(cleared?.startTime, null);
+    assert.equal(cleared?.repeatInterval, null);
+  } finally {
+    store.close();
   }
 });

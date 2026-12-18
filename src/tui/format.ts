@@ -83,3 +83,23 @@ export function truncateToWidth(text: string, maxWidth: number): string {
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export function displayTodoTime(value: string): string {
+  return value.replace('T', ' ');
+}
+
+export function formatTodoSchedule(
+  todo: Pick<Todo, 'startTime' | 'endTime' | 'repeatInterval'>,
+): string {
+  const parts: string[] = [];
+  if (todo.startTime !== null) {
+    parts.push(`开始 ${displayTodoTime(todo.startTime)}`);
+  }
+  if (todo.endTime !== null) {
+    parts.push(`结束 ${displayTodoTime(todo.endTime)}`);
+  }
+  if (todo.repeatInterval !== null) {
+    parts.push(`每 ${todo.repeatInterval} 天`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : '（无）';
+}

@@ -3,8 +3,10 @@ import { Box, Text, useInput } from 'ink';
 import {
   TODO_DESCRIPTION_MAX_LENGTH,
   TODO_MAX_TAGS,
+  TODO_REPEAT_INTERVAL_MAX_DAYS,
   TODO_TAG_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
+  normalizeTodoTime,
   splitTagText,
   type CreateTodoInput,
 } from '../domain/todo.js';
@@ -17,18 +19,30 @@ interface TodoFormProps {
     title: string;
     description: string;
     tags: string[];
+    startTime: string | null;
+    endTime: string | null;
+    repeatInterval: number | null;
   };
   width: number;
   onSubmit(input: CreateTodoInput): Promise<void>;
   onCancel(): void;
 }
 
-type Field = 'title' | 'description' | 'tags';
+type Field =
+  | 'title'
+  | 'description'
+  | 'tags'
+  | 'startTime'
+  | 'endTime'
+  | 'repeatInterval';
 
 const NEXT_FIELD: Record<Field, Field> = {
   title: 'description',
   description: 'tags',
-  tags: 'title',
+  tags: 'startTime',
+  startTime: 'endTime',
+  endTime: 'repeatInterval',
+  repeatInterval: 'title',
 };
 
 function characterCount(value: string): number {
@@ -39,6 +53,15 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
   const [title, setTitle] = useState(initial?.title ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
   const [tagsText, setTagsText] = useState(initial?.tags.join(', ') ?? '');
+  const [startTimeText, setStartTimeText] = useState(
+    initial?.startTime?.replace('T', ' ') ?? '',
+  );
+  const [endTimeText, setEndTimeText] = useState(initial?.endTime?.replace('T', ' ') ?? '');
+  const [repeatIntervalText, setRepeatIntervalText] = useState(
+    initial?.repeatInterval === null || initial?.repeatInterval === undefined
+      ? ''
+      : String(initial.repeatInterval),
+  );
   const [field, setField] = useState<Field>('title');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +121,51 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
     return null;
   };
 
+  const parseOptionalTime = (
+    value: string,
+    label: string,
+  ): { value: string | null; error: string | null } => {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      return { value: null, error: null };
+    }
+    const normalized = normalizeTodoTime(trimmed);
+    if (normalized === null) {
+      return {
+        value: null,
+        error: `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`,
+      };
+    }
+    return { value: normalized, error: null };
+  };
+
+  const parseOptionalRepeatInterval = (
+    value: string,
+  ): { value: number | null; error: string | null } => {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      return { value: null, error: null };
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        value: null,
+        error: `循环间隔必须是 1 到 ${TODO_REPEAT_INTERVAL_MAX_DAYS} 之间的整数（天）`,
+      };
+    }
+    const days = Number(trimmed);
+    if (
+      !Number.isSafeInteger(days) ||
+      days < 1 ||
+      days > TODO_REPEAT_INTERVAL_MAX_DAYS
+    ) {
+      return {
+        value: null,
+        error: `循环间隔必须是 1 到 ${TODO_REPEAT_INTERVAL_MAX_DAYS} 之间的整数（天）`,
+      };
+    }
+    return { value: days, error: null };
+  };
+
   const submit = async (): Promise<void> => {
     if (savingRef.current) {
       return;
@@ -120,6 +188,33 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
       setError(tagsError);
       return;
     }
+    const startTime = parseOptionalTime(startTimeText, '开始时间');
+    if (startTime.error !== null) {
+      setField('startTime');
+      setError(startTime.error);
+      return;
+    }
+    const endTime = parseOptionalTime(endTimeText, '结束时间');
+    if (endTime.error !== null) {
+      setField('endTime');
+      setError(endTime.error);
+      return;
+    }
+    const repeatInterval = parseOptionalRepeatInterval(repeatIntervalText);
+    if (repeatInterval.error !== null) {
+      setField('repeatInterval');
+      setError(repeatInterval.error);
+      return;
+    }
+    if (
+      repeatInterval.value !== null &&
+      startTime.value === null &&
+      endTime.value === null
+    ) {
+      setField('repeatInterval');
+      setError('设置循环间隔前请填写开始时间或结束时间');
+      return;
+    }
 
     savingRef.current = true;
     setSaving(true);
@@ -130,6 +225,9 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
         title: title.trim(),
         description: description.trim(),
         tags: splitTagText(tagsText),
+        startTime: startTime.value,
+        endTime: endTime.value,
+        repeatInterval: repeatInterval.value,
       });
     } catch (submitError) {
       savingRef.current = false;
@@ -206,6 +304,56 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
         />
       </Box>
 
+      <Box>
+        <Text color={labelColor('startTime')}>{field === 'startTime' ? '❯' : ' '}</Text>
+        <Box width={9}>
+          <Text color={labelColor('startTime')}>开始时间</Text>
+        </Box>
+        <LineInput
+          value={startTimeText}
+          onChange={(value) => handleChange(setStartTimeText, value)}
+          onSubmit={() => {
+            void submit();
+          }}
+          focus={!saving && field === 'startTime'}
+          placeholder="YYYY-MM-DD HH:mm，可选"
+        />
+      </Box>
+
+      <Box>
+        <Text color={labelColor('endTime')}>{field === 'endTime' ? '❯' : ' '}</Text>
+        <Box width={9}>
+          <Text color={labelColor('endTime')}>结束时间</Text>
+        </Box>
+        <LineInput
+          value={endTimeText}
+          onChange={(value) => handleChange(setEndTimeText, value)}
+          onSubmit={() => {
+            void submit();
+          }}
+          focus={!saving && field === 'endTime'}
+          placeholder="YYYY-MM-DD HH:mm，可选"
+        />
+      </Box>
+
+      <Box>
+        <Text color={labelColor('repeatInterval')}>
+          {field === 'repeatInterval' ? '❯' : ' '}
+        </Text>
+        <Box width={9}>
+          <Text color={labelColor('repeatInterval')}>循环间隔</Text>
+        </Box>
+        <LineInput
+          value={repeatIntervalText}
+          onChange={(value) => handleChange(setRepeatIntervalText, value)}
+          onSubmit={() => {
+            void submit();
+          }}
+          focus={!saving && field === 'repeatInterval'}
+          placeholder="整数天数，可选"
+        />
+      </Box>
+
       <Box marginTop={1}>
         {error !== null ? (
           <Text color="red">{error}</Text>
@@ -220,7 +368,9 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
 
       <Box marginTop={1}>
         <Text dimColor>
-          {mode === 'create' ? '新 Todo 会加入“全部”列表。' : '完成状态请在列表中切换。'}
+          {mode === 'create'
+            ? '时间可留空；设置循环间隔需填写开始或结束时间。'
+            : '完成状态请在列表中切换；有循环间隔的 Todo 完成时会自动顺延。'}
         </Text>
       </Box>
     </Box>

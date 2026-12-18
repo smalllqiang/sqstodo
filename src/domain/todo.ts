@@ -2,6 +2,7 @@ export const TODO_TITLE_MAX_LENGTH = 200;
 export const TODO_DESCRIPTION_MAX_LENGTH = 2000;
 export const TODO_TAG_MAX_LENGTH = 50;
 export const TODO_MAX_TAGS = 20;
+export const TODO_REPEAT_INTERVAL_MAX_DAYS = 36500;
 
 export const TODO_FILTERS = ['all', 'active', 'completed'] as const;
 export type TodoFilter = (typeof TODO_FILTERS)[number];
@@ -11,6 +12,9 @@ export interface Todo {
   title: string;
   description: string;
   completed: boolean;
+  startTime: string | null;
+  endTime: string | null;
+  repeatInterval: number | null;
   tags: string[];
   createdAt: string;
   updatedAt: string;
@@ -19,6 +23,9 @@ export interface Todo {
 export interface CreateTodoInput {
   title: string;
   description: string;
+  startTime?: string | null;
+  endTime?: string | null;
+  repeatInterval?: number | null;
   tags?: string[];
 }
 
@@ -26,6 +33,9 @@ export interface UpdateTodoInput {
   title?: string;
   description?: string;
   completed?: boolean;
+  startTime?: string | null;
+  endTime?: string | null;
+  repeatInterval?: number | null;
   tags?: string[];
 }
 
@@ -51,6 +61,93 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function characterCount(value: string): number {
   return Array.from(value).length;
+}
+
+/**
+ * Normalize a minute-precision local date-time. Accepted inputs are
+ * `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm` and `YYYYMMDDHHmm`; the canonical
+ * stored form is `YYYY-MM-DDTHH:mm`. Returns null when the input is invalid.
+ */
+export function normalizeTodoTime(value: string): string | null {
+  const trimmed = value.trim();
+  const separated = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})$/.exec(trimmed);
+  const compact = separated === null ? /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(trimmed) : null;
+  const match = separated ?? compact;
+  if (match === null) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
+    return null;
+  }
+
+  // Date.UTC maps years 0-99 to 1900-1999, so set the components explicitly
+  // and verify that the calendar date did not roll over.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, 0, 0);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
+  return `${pad(year, 4)}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}`;
+}
+
+/** Add whole calendar days to a normalized minute-precision date-time. */
+export function addDaysToTodoTime(value: string, days: number): string {
+  const normalized = normalizeTodoTime(value);
+  if (normalized === null) {
+    throw new RangeError('无效的时间格式');
+  }
+  const [datePart, timePart] = normalized.split('T');
+  if (datePart === undefined || timePart === undefined) {
+    throw new RangeError('无效的时间格式');
+  }
+  const [yearText, monthText, dayText] = datePart.split('-');
+  const [hourText, minuteText] = timePart.split(':');
+  const date = new Date(0);
+  date.setUTCFullYear(Number(yearText), Number(monthText) - 1, Number(dayText));
+  date.setUTCHours(Number(hourText), Number(minuteText), 0, 0);
+  date.setUTCDate(date.getUTCDate() + days);
+
+  const year = date.getUTCFullYear();
+  if (year < 0 || year > 9999) {
+    throw new RangeError('时间超出可表示范围');
+  }
+  const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
+  return `${pad(year, 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(
+    date.getUTCHours(),
+  )}:${pad(date.getUTCMinutes())}`;
+}
+
+export function isValidRepeatInterval(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= TODO_REPEAT_INTERVAL_MAX_DAYS
+  );
+}
+
+export function recurrenceInvariantError(
+  startTime: string | null,
+  endTime: string | null,
+  repeatInterval: number | null,
+): string | null {
+  if (repeatInterval !== null && startTime === null && endTime === null) {
+    return '没有开始时间或结束时间时不能设置循环间隔';
+  }
+  return null;
 }
 
 function validateTitle(value: unknown, details: Record<string, string>): string | undefined {
@@ -120,6 +217,41 @@ function validateTags(value: unknown, details: Record<string, string>): string[]
   return tags;
 }
 
+function validateTodoTimeField(
+  value: unknown,
+  field: 'startTime' | 'endTime',
+  label: string,
+  details: Record<string, string>,
+): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    details[field] = `${label}必须是字符串或 null`;
+    return undefined;
+  }
+  const normalized = normalizeTodoTime(value);
+  if (normalized === null) {
+    details[field] = `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`;
+    return undefined;
+  }
+  return normalized;
+}
+
+function validateRepeatIntervalField(
+  value: unknown,
+  details: Record<string, string>,
+): number | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (!isValidRepeatInterval(value)) {
+    details.repeatInterval = `循环间隔必须是 1 到 ${TODO_REPEAT_INTERVAL_MAX_DAYS} 之间的整数（天）`;
+    return undefined;
+  }
+  return value;
+}
+
 function rejectUnknownFields(
   payload: Record<string, unknown>,
   allowedFields: readonly string[],
@@ -144,7 +276,11 @@ export function validateCreateInput(payload: unknown): CreateTodoInput {
   }
 
   const details = emptyDetails();
-  rejectUnknownFields(payload, ['title', 'description', 'tags'], details);
+  rejectUnknownFields(
+    payload,
+    ['title', 'description', 'tags', 'startTime', 'endTime', 'repeatInterval'],
+    details,
+  );
 
   const title = validateTitle(payload.title, details);
   let description = '';
@@ -161,12 +297,26 @@ export function validateCreateInput(payload: unknown): CreateTodoInput {
       tags = validated;
     }
   }
+  const startTime = Object.hasOwn(payload, 'startTime')
+    ? validateTodoTimeField(payload.startTime, 'startTime', '开始时间', details) ?? null
+    : null;
+  const endTime = Object.hasOwn(payload, 'endTime')
+    ? validateTodoTimeField(payload.endTime, 'endTime', '结束时间', details) ?? null
+    : null;
+  const repeatInterval = Object.hasOwn(payload, 'repeatInterval')
+    ? validateRepeatIntervalField(payload.repeatInterval, details) ?? null
+    : null;
+
+  const recurrenceError = recurrenceInvariantError(startTime, endTime, repeatInterval);
+  if (recurrenceError !== null) {
+    details.repeatInterval = recurrenceError;
+  }
 
   if (Object.keys(details).length > 0 || title === undefined) {
     throw new ValidationError(details);
   }
 
-  return { title, description, tags };
+  return { title, description, startTime, endTime, repeatInterval, tags };
 }
 
 export function validateUpdateInput(payload: unknown): UpdateTodoInput {
@@ -175,7 +325,11 @@ export function validateUpdateInput(payload: unknown): UpdateTodoInput {
   }
 
   const details = emptyDetails();
-  rejectUnknownFields(payload, ['title', 'description', 'completed', 'tags'], details);
+  rejectUnknownFields(
+    payload,
+    ['title', 'description', 'completed', 'tags', 'startTime', 'endTime', 'repeatInterval'],
+    details,
+  );
 
   const input: UpdateTodoInput = {};
 
@@ -208,8 +362,30 @@ export function validateUpdateInput(payload: unknown): UpdateTodoInput {
     }
   }
 
+  if (Object.hasOwn(payload, 'startTime')) {
+    const startTime = validateTodoTimeField(payload.startTime, 'startTime', '开始时间', details);
+    if (startTime !== undefined) {
+      input.startTime = startTime;
+    }
+  }
+
+  if (Object.hasOwn(payload, 'endTime')) {
+    const endTime = validateTodoTimeField(payload.endTime, 'endTime', '结束时间', details);
+    if (endTime !== undefined) {
+      input.endTime = endTime;
+    }
+  }
+
+  if (Object.hasOwn(payload, 'repeatInterval')) {
+    const repeatInterval = validateRepeatIntervalField(payload.repeatInterval, details);
+    if (repeatInterval !== undefined) {
+      input.repeatInterval = repeatInterval;
+    }
+  }
+
   if (Object.keys(payload).length === 0) {
-    details.body = '至少提供一个要修改的字段（title、description、completed、tags）';
+    details.body =
+      '至少提供一个要修改的字段（title、description、completed、tags、startTime、endTime、repeatInterval）';
   }
 
   if (Object.keys(details).length > 0) {
