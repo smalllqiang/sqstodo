@@ -1,5 +1,7 @@
 export const TODO_TITLE_MAX_LENGTH = 200;
 export const TODO_DESCRIPTION_MAX_LENGTH = 2000;
+export const TODO_TAG_MAX_LENGTH = 50;
+export const TODO_MAX_TAGS = 20;
 
 export const TODO_FILTERS = ['all', 'active', 'completed'] as const;
 export type TodoFilter = (typeof TODO_FILTERS)[number];
@@ -9,6 +11,7 @@ export interface Todo {
   title: string;
   description: string;
   completed: boolean;
+  tags: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -16,12 +19,19 @@ export interface Todo {
 export interface CreateTodoInput {
   title: string;
   description: string;
+  tags?: string[];
 }
 
 export interface UpdateTodoInput {
   title?: string;
   description?: string;
   completed?: boolean;
+  tags?: string[];
+}
+
+export interface TodoTagCount {
+  tag: string;
+  count: number;
 }
 
 export class ValidationError extends Error {
@@ -75,6 +85,41 @@ function validateDescription(value: unknown, details: Record<string, string>): s
   return description;
 }
 
+function validateTags(value: unknown, details: Record<string, string>): string[] | undefined {
+  if (!Array.isArray(value)) {
+    details.tags = 'tags 必须是字符串数组';
+    return undefined;
+  }
+
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const rawTag of value) {
+    if (typeof rawTag !== 'string') {
+      details.tags = '标签必须是字符串';
+      return undefined;
+    }
+    const tag = rawTag.trim();
+    if (tag.length === 0) {
+      details.tags = '标签不能为空';
+      return undefined;
+    }
+    if (characterCount(tag) > TODO_TAG_MAX_LENGTH) {
+      details.tags = `标签最多 ${TODO_TAG_MAX_LENGTH} 个字符`;
+      return undefined;
+    }
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      tags.push(tag);
+    }
+  }
+
+  if (tags.length > TODO_MAX_TAGS) {
+    details.tags = `最多 ${TODO_MAX_TAGS} 个标签`;
+    return undefined;
+  }
+  return tags;
+}
+
 function rejectUnknownFields(
   payload: Record<string, unknown>,
   allowedFields: readonly string[],
@@ -99,7 +144,7 @@ export function validateCreateInput(payload: unknown): CreateTodoInput {
   }
 
   const details = emptyDetails();
-  rejectUnknownFields(payload, ['title', 'description'], details);
+  rejectUnknownFields(payload, ['title', 'description', 'tags'], details);
 
   const title = validateTitle(payload.title, details);
   let description = '';
@@ -109,12 +154,19 @@ export function validateCreateInput(payload: unknown): CreateTodoInput {
       description = validated;
     }
   }
+  let tags: string[] = [];
+  if (Object.hasOwn(payload, 'tags')) {
+    const validated = validateTags(payload.tags, details);
+    if (validated !== undefined) {
+      tags = validated;
+    }
+  }
 
   if (Object.keys(details).length > 0 || title === undefined) {
     throw new ValidationError(details);
   }
 
-  return { title, description };
+  return { title, description, tags };
 }
 
 export function validateUpdateInput(payload: unknown): UpdateTodoInput {
@@ -123,7 +175,7 @@ export function validateUpdateInput(payload: unknown): UpdateTodoInput {
   }
 
   const details = emptyDetails();
-  rejectUnknownFields(payload, ['title', 'description', 'completed'], details);
+  rejectUnknownFields(payload, ['title', 'description', 'completed', 'tags'], details);
 
   const input: UpdateTodoInput = {};
 
@@ -149,8 +201,15 @@ export function validateUpdateInput(payload: unknown): UpdateTodoInput {
     }
   }
 
+  if (Object.hasOwn(payload, 'tags')) {
+    const tags = validateTags(payload.tags, details);
+    if (tags !== undefined) {
+      input.tags = tags;
+    }
+  }
+
   if (Object.keys(payload).length === 0) {
-    details.body = '至少提供一个要修改的字段（title、description、completed）';
+    details.body = '至少提供一个要修改的字段（title、description、completed、tags）';
   }
 
   if (Object.keys(details).length > 0) {
@@ -158,6 +217,39 @@ export function validateUpdateInput(payload: unknown): UpdateTodoInput {
   }
 
   return input;
+}
+
+export function parseTodoTag(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const tag = value.trim();
+  if (tag.length === 0) {
+    throw new ValidationError({ tag: 'tag 不能为空' }, 'tag 不能为空');
+  }
+  if (characterCount(tag) > TODO_TAG_MAX_LENGTH) {
+    const message = `tag 最多 ${TODO_TAG_MAX_LENGTH} 个字符`;
+    throw new ValidationError({ tag: message }, message);
+  }
+  return tag;
+}
+
+/**
+ * Split the comma-separated tag text used by the TUI and remove surrounding
+ * whitespace, empty entries and duplicates while keeping the input order.
+ */
+export function splitTagText(text: string): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const rawTag of text.split(/[,，]/u)) {
+    const tag = rawTag.trim();
+    if (tag.length === 0 || seen.has(tag)) {
+      continue;
+    }
+    seen.add(tag);
+    tags.push(tag);
+  }
+  return tags;
 }
 
 export function isTodoFilter(value: string): value is TodoFilter {

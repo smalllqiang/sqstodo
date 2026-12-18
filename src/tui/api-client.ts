@@ -17,7 +17,7 @@ export class ApiRequestError extends Error {
 }
 
 export interface TodoApi {
-  list(filter?: TodoFilter): Promise<Todo[]>;
+  list(filter?: TodoFilter, tag?: string): Promise<Todo[]>;
   create(input: CreateTodoInput): Promise<Todo>;
   update(id: number, input: UpdateTodoInput): Promise<Todo>;
   delete(id: number): Promise<void>;
@@ -85,8 +85,15 @@ export class TodoApiClient implements TodoApi {
     }
   }
 
-  async list(filter: TodoFilter = 'all'): Promise<Todo[]> {
-    const query = filter === 'all' ? '' : `?status=${encodeURIComponent(filter)}`;
+  async list(filter: TodoFilter = 'all', tag?: string): Promise<Todo[]> {
+    const params = new URLSearchParams();
+    if (filter !== 'all') {
+      params.set('status', filter);
+    }
+    if (tag !== undefined) {
+      params.set('tag', tag);
+    }
+    const query = params.size > 0 ? `?${params.toString()}` : '';
     const payload = await this.request<{ todos: Todo[] }>('GET', `/api/todos${query}`);
     return payload.todos;
   }

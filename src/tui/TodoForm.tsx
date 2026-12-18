@@ -2,7 +2,10 @@ import { useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import {
   TODO_DESCRIPTION_MAX_LENGTH,
+  TODO_MAX_TAGS,
+  TODO_TAG_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
+  splitTagText,
   type CreateTodoInput,
 } from '../domain/todo.js';
 import { getErrorMessage } from './format.js';
@@ -13,13 +16,20 @@ interface TodoFormProps {
   initial?: {
     title: string;
     description: string;
+    tags: string[];
   };
   width: number;
   onSubmit(input: CreateTodoInput): Promise<void>;
   onCancel(): void;
 }
 
-type Field = 'title' | 'description';
+type Field = 'title' | 'description' | 'tags';
+
+const NEXT_FIELD: Record<Field, Field> = {
+  title: 'description',
+  description: 'tags',
+  tags: 'title',
+};
 
 function characterCount(value: string): number {
   return Array.from(value).length;
@@ -28,6 +38,7 @@ function characterCount(value: string): number {
 export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormProps) {
   const [title, setTitle] = useState(initial?.title ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  const [tagsText, setTagsText] = useState(initial?.tags.join(', ') ?? '');
   const [field, setField] = useState<Field>('title');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +56,7 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
       return;
     }
     if (key.tab || key.upArrow || key.downArrow) {
-      setField((current) => (current === 'title' ? 'description' : 'title'));
+      setField((current) => NEXT_FIELD[current]);
       setError(null);
     }
   });
@@ -74,6 +85,19 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
     setField('description');
   };
 
+  const validateTags = (value: string): string | null => {
+    const tags = splitTagText(value);
+    for (const tag of tags) {
+      if (characterCount(tag) > TODO_TAG_MAX_LENGTH) {
+        return `标签最多 ${TODO_TAG_MAX_LENGTH} 个字符`;
+      }
+    }
+    if (tags.length > TODO_MAX_TAGS) {
+      return `最多 ${TODO_MAX_TAGS} 个标签`;
+    }
+    return null;
+  };
+
   const submit = async (): Promise<void> => {
     if (savingRef.current) {
       return;
@@ -90,6 +114,12 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
       setError(`描述最多 ${TODO_DESCRIPTION_MAX_LENGTH} 个字符`);
       return;
     }
+    const tagsError = validateTags(tagsText);
+    if (tagsError !== null) {
+      setField('tags');
+      setError(tagsError);
+      return;
+    }
 
     savingRef.current = true;
     setSaving(true);
@@ -99,6 +129,7 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
       await onSubmit({
         title: title.trim(),
         description: description.trim(),
+        tags: splitTagText(tagsText),
       });
     } catch (submitError) {
       savingRef.current = false;
@@ -156,6 +187,22 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
           }}
           focus={!saving && field === 'description'}
           placeholder="可选"
+        />
+      </Box>
+
+      <Box>
+        <Text color={labelColor('tags')}>{field === 'tags' ? '❯' : ' '}</Text>
+        <Box width={7}>
+          <Text color={labelColor('tags')}>标签</Text>
+        </Box>
+        <LineInput
+          value={tagsText}
+          onChange={(value) => handleChange(setTagsText, value)}
+          onSubmit={() => {
+            void submit();
+          }}
+          focus={!saving && field === 'tags'}
+          placeholder="逗号分隔，可选"
         />
       </Box>
 

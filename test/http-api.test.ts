@@ -4,6 +4,8 @@ import { MAX_BODY_BYTES } from '../src/backend/http-server.js';
 import { startTodoServer, type StartedTodoServer } from '../src/backend/start.js';
 import {
   TODO_DESCRIPTION_MAX_LENGTH,
+  TODO_MAX_TAGS,
+  TODO_TAG_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
   type Todo,
 } from '../src/domain/todo.js';
@@ -87,6 +89,7 @@ test('POST creates a todo with normalized fields and a Location header', async (
   assert.equal(todo.title, '买牛奶');
   assert.equal(todo.description, '两盒');
   assert.equal(todo.completed, false);
+  assert.deepEqual(todo.tags, []);
   assert.match(todo.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.match(todo.updatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.equal(response.headers.get('location'), `/api/todos/${todo.id}`);
@@ -246,7 +249,7 @@ test('updating a todo rejects invalid payloads and leaves the todo unchanged', a
   const cases: Array<{ body: unknown; details: Record<string, string> }> = [
     {
       body: {},
-      details: { body: '至少提供一个要修改的字段（title、description、completed）' },
+      details: { body: '至少提供一个要修改的字段（title、description、completed、tags）' },
     },
     { body: { title: ' ' }, details: { title: '标题不能为空' } },
     { body: { title: 12 }, details: { title: '标题必须是字符串' } },
@@ -265,6 +268,116 @@ test('updating a todo rejects invalid payloads and leaves the todo unchanged', a
 
   const unchanged = await call('GET', `/api/todos/${todo.id}`);
   assert.deepEqual(await readJson<Todo>(unchanged), todo);
+});
+
+test('tags can be normalized on create, replaced on update, filtered and listed', async () => {
+  const created = await createTodo('带标签');
+  const withTagsResponse = await call('PATCH', `/api/todos/${created.id}`, {
+    tags: [' 工作 ', '紧急', '工作', ''],
+  });
+  // The empty tag makes the whole update invalid.
+  assert.equal(withTagsResponse.status, 400);
+  assert.equal(
+    (await readJson<ApiErrorBody>(withTagsResponse)).error.details?.tags,
+    '标签不能为空',
+  );
+
+  const normalizedResponse = await call('PATCH', `/api/todos/${created.id}`, {
+    tags: [' 工作 ', '紧急', '工作'],
+  });
+  assert.equal(normalizedResponse.status, 200);
+  const normalized = await readJson<Todo>(normalizedResponse);
+  assert.deepEqual(normalized.tags, ['工作', '紧急']);
+
+  const secondResponse = await call('POST', '/api/todos', {
+    title: '第二个',
+    description: '',
+    tags: ['工作'],
+  });
+  assert.equal(secondResponse.status, 201);
+  const second = await readJson<Todo>(secondResponse);
+  assert.deepEqual(second.tags, ['工作']);
+
+  const filteredResponse = await call('GET', '/api/todos?tag=%E5%B7%A5%E4%BD%9C');
+  assert.equal(filteredResponse.status, 200);
+  assert.deepEqual(
+    describeTodoIds((await readJson<{ todos: Todo[] }>(filteredResponse)).todos),
+    [second.id, created.id],
+  );
+
+  await call('PATCH', `/api/todos/${second.id}`, { completed: true });
+  const completedFiltered = await call(
+    'GET',
+    `/api/todos?status=completed&tag=${encodeURIComponent('工作')}`,
+  );
+  assert.deepEqual(
+    describeTodoIds((await readJson<{ todos: Todo[] }>(completedFiltered)).todos),
+    [second.id],
+  );
+
+  const tagsResponse = await call('GET', '/api/tags');
+  assert.equal(tagsResponse.status, 200);
+  assert.deepEqual(await readJson<unknown>(tagsResponse), {
+    tags: [
+      { tag: '工作', count: 2 },
+      { tag: '紧急', count: 1 },
+    ],
+  });
+
+  const clearedResponse = await call('PATCH', `/api/todos/${second.id}`, {
+    tags: [],
+  });
+  assert.deepEqual((await readJson<Todo>(clearedResponse)).tags, []);
+  const tagsAfterClear = await call('GET', '/api/tags');
+  assert.deepEqual(await readJson<unknown>(tagsAfterClear), {
+    tags: [{ tag: '工作', count: 1 }, { tag: '紧急', count: 1 }],
+  });
+});
+
+test('invalid tags are rejected with field details', async () => {
+  const todo = await createTodo();
+  const cases: Array<{ tags: unknown; message: string }> = [
+    { tags: '工作', message: 'tags 必须是字符串数组' },
+    { tags: [123], message: '标签必须是字符串' },
+    { tags: ['  '], message: '标签不能为空' },
+    {
+      tags: ['x'.repeat(TODO_TAG_MAX_LENGTH + 1)],
+      message: `标签最多 ${TODO_TAG_MAX_LENGTH} 个字符`,
+    },
+    {
+      tags: Array.from({ length: TODO_MAX_TAGS + 1 }, (_, index) => `tag-${index}`),
+      message: `最多 ${TODO_MAX_TAGS} 个标签`,
+    },
+  ];
+
+  for (const testCase of cases) {
+    const createResponse = await call('POST', '/api/todos', {
+      title: '非法标签',
+      tags: testCase.tags,
+    });
+    assert.equal(createResponse.status, 400, JSON.stringify(testCase.tags));
+    const createBody = await readJson<ApiErrorBody>(createResponse);
+    assert.equal(createBody.error.code, 'VALIDATION_ERROR');
+    assert.equal(createBody.error.details?.tags, testCase.message);
+
+    const updateResponse = await call('PATCH', `/api/todos/${todo.id}`, {
+      tags: testCase.tags,
+    });
+    assert.equal(updateResponse.status, 400, JSON.stringify(testCase.tags));
+    const updateBody = await readJson<ApiErrorBody>(updateResponse);
+    assert.equal(updateBody.error.details?.tags, testCase.message);
+  }
+
+  const unchanged = await call('GET', `/api/todos/${todo.id}`);
+  assert.deepEqual((await readJson<Todo>(unchanged)).tags, []);
+
+  const invalidTagQuery = await call('GET', '/api/todos?tag=%20');
+  assert.equal(invalidTagQuery.status, 400);
+  assert.equal((await readJson<ApiErrorBody>(invalidTagQuery)).error.code, 'VALIDATION_ERROR');
+
+  const postTags = await call('POST', '/api/tags', { tag: '工作' });
+  assert.equal(postTags.status, 405);
+  assert.equal(postTags.headers.get('allow'), 'GET');
 });
 
 test('JSON body handling rejects wrong content types, malformed JSON and oversized bodies', async () => {

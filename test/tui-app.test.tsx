@@ -35,6 +35,7 @@ class FakeTodoApi implements TodoApi {
       title: input.title,
       description: input.description,
       completed: false,
+      tags: [...(input.tags ?? [])],
       createdAt: now,
       updatedAt: now,
     };
@@ -53,6 +54,7 @@ class FakeTodoApi implements TodoApi {
       title: input.title ?? current.title,
       description: input.description ?? current.description,
       completed: input.completed ?? current.completed,
+      tags: input.tags === undefined ? current.tags : [...input.tags],
     };
     this.todos[index] = updated;
     return { ...updated };
@@ -215,6 +217,7 @@ test('TUI waits for a successful initial load before allowing mutations', async 
       title: '既有待办 A',
       description: '',
       completed: false,
+      tags: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
@@ -223,6 +226,7 @@ test('TUI waits for a successful initial load before allowing mutations', async 
       title: '既有待办 B',
       description: '',
       completed: true,
+      tags: [],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
@@ -315,6 +319,97 @@ test('TUI ignores Ctrl shortcuts in the list and form', async () => {
     await sleep(50);
     assert.ok(!stripAnsi(view.lastFrame() ?? '').includes('删除 Todo'));
     assert.equal(api.todos.length, 1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI adds, edits, displays and filters tags', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+
+    // Create a todo and reach the tags field with Tab.
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('第一项');
+    await waitForText(view, '第一项');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('工作, 紧急');
+    await waitForText(view, '工作, 紧急');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    assert.deepEqual(api.todos[0]?.tags, ['工作', '紧急']);
+    await waitForText(view, '#工作 #紧急');
+
+    // Create a second todo with a different tag.
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('第二项');
+    await waitForText(view, '第二项');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('生活');
+    await waitForText(view, '生活');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    assert.deepEqual(api.todos[0]?.tags, ['生活']);
+
+    // Select the first todo and append a tag while editing.
+    view.stdin.write('j');
+    await waitForText(view, '#工作 #紧急');
+    view.stdin.write('e');
+    await waitForText(view, '编辑 Todo');
+    await waitForText(view, '工作, 紧急');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write(', 加急');
+    await waitForText(view, '工作, 紧急, 加急');
+    view.stdin.write('\r');
+    await waitForText(view, '已保存修改');
+    assert.deepEqual(api.todos[1]?.tags, ['工作', '紧急', '加急']);
+    await waitForText(view, '#工作 #紧急 #加急');
+
+    // Cycle tag filters: 工作 -> 加急 -> 紧急 -> 生活 -> 全部.
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && !frame.includes('第二项'),
+      '按工作标签筛选',
+    );
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && !frame.includes('第二项'),
+      '按加急标签筛选',
+    );
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && !frame.includes('第二项'),
+      '按紧急标签筛选',
+    );
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第二项') && !frame.includes('第一项'),
+      '按生活标签筛选',
+    );
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && frame.includes('第二项'),
+      '取消标签筛选',
+    );
   } finally {
     view.unmount();
   }

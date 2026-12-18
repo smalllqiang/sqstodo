@@ -7,8 +7,9 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 ## 功能
 
 - Todo 的新增、查询、修改、删除（CRUD）
+- 标签（tags）：可为 Todo 添加多个标签，支持按标签筛选和标签统计
 - SQLite 持久化，默认数据库文件为 `data/todos.db`
-- TUI 中支持新增、编辑、切换完成状态、删除（带确认）、全部/待办/已完成筛选、刷新
+- TUI 中支持新增、编辑、切换完成状态、删除（带确认）、全部/待办/已完成筛选、标签筛选、刷新
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - 后端参数校验和统一的 JSON 错误格式
 - 列表分页窗口：待办较多时自动滚动，并提示上方/下方剩余项数
@@ -64,9 +65,10 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | --- | --- |
 | `↑` / `↓`（或 `k` / `j`） | 在列表中移动 |
 | `←` / `→` | 在“全部 / 待办 / 已完成”之间切换筛选 |
+| `t` | 在所有标签之间循环筛选（回到“全部标签”为止） |
 | `空格` | 切换选中 Todo 的完成状态 |
 | `a` | 新增 Todo |
-| `e` | 编辑选中的 Todo（标题和描述） |
+| `e` | 编辑选中的 Todo（标题、描述和标签） |
 | `d` | 删除选中的 Todo，需要再次确认 |
 | `r` | 从后端重新加载列表 |
 | `q` | 退出 TUI |
@@ -75,13 +77,15 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 | 按键 | 作用 |
 | --- | --- |
-| `Tab` / `↑` / `↓` | 在标题和描述字段间切换 |
+| `Tab` / `↑` / `↓` | 在标题、描述和标签字段间切换 |
 | `←` / `→`、`Home` / `End` | 在输入框内移动光标 |
 | `Backspace` / `Delete` | 删除光标前/后的字符 |
-| `Enter` | 在标题字段进入描述字段；在描述字段保存 |
+| `Enter` | 在标题字段进入描述字段；在描述或标签字段保存 |
 | `Esc` | 取消并返回列表 |
 
 在删除确认框中，`y` 或 `Enter` 确认删除，`n` 或 `Esc` 取消。
+
+标签字段使用逗号（半角 `,` 或全角 `，`）分隔，例如 `工作, 紧急`。首尾空白会被去除，空标签和重复标签会被忽略。
 
 说明：
 
@@ -111,6 +115,8 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | --- | --- | --- |
 | `GET /health` | 健康检查，返回 `{ "status": "ok" }` | 200 |
 | `GET /api/todos` | 列出 Todo；可用 `?status=all\|active\|completed` 筛选，默认 `all` | 200 |
+| `GET /api/todos?tag=工作` | 列出带有指定标签的 Todo，可与 `status` 组合使用 | 200 |
+| `GET /api/tags` | 列出所有标签及其使用数量 | 200 |
 | `POST /api/todos` | 新增 Todo | 201 |
 | `GET /api/todos/:id` | 获取单个 Todo | 200 |
 | `PATCH /api/todos/:id` | 修改 Todo 的任意部分字段 | 200 |
@@ -126,6 +132,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
       "title": "买牛奶",
       "description": "两盒",
       "completed": false,
+      "tags": ["生活"],
       "createdAt": "2026-12-18T17:58:16.196Z",
       "updatedAt": "2026-12-18T17:58:16.196Z"
     }
@@ -142,12 +149,14 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 ```json
 {
   "title": "买牛奶",
-  "description": "两盒"
+  "description": "两盒",
+  "tags": ["生活", "紧急"]
 }
 ```
 
 - `title` 必填，字符串，去除首尾空白后不能为空，最多 200 个字符（按 Unicode 码点计数）
 - `description` 可选，字符串，默认空字符串，去除首尾空白后最多 2000 个字符
+- `tags` 可选，字符串数组，默认空数组；每个标签去除首尾空白后不能为空、最多 50 个字符，去重后最多 20 个标签，顺序保持不变
 - 不接受未列出的字段
 
 ### 修改 Todo
@@ -158,13 +167,26 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 {
   "title": "买两盒牛奶",
   "description": "全脂",
-  "completed": true
+  "completed": true,
+  "tags": ["生活", "已完成采购"]
 }
 ```
 
 - 未提供的字段保持不变
 - `completed` 必须是布尔值
+- `tags` 会整体替换原有标签；传 `[]` 可清空标签
 - 不接受未列出的字段，空对象 `{}` 会被拒绝
+
+`GET /api/tags` 的响应按使用数量倒序、标签名升序排列：
+
+```json
+{
+  "tags": [
+    { "tag": "生活", "count": 2 },
+    { "tag": "紧急", "count": 1 }
+  ]
+}
+```
 
 ### 错误格式
 
@@ -204,11 +226,15 @@ curl -s http://127.0.0.1:3000/health
 # 新增
 curl -s -X POST http://127.0.0.1:3000/api/todos \
   -H 'Content-Type: application/json' \
-  -d '{"title":"写周报","description":"总结本周进展"}'
+  -d '{"title":"写周报","description":"总结本周进展","tags":["工作"]}'
 
 # 查看全部 / 只看待办
 curl -s http://127.0.0.1:3000/api/todos
 curl -s 'http://127.0.0.1:3000/api/todos?status=active'
+
+# 按标签筛选 / 查看所有标签
+curl -s 'http://127.0.0.1:3000/api/todos?tag=%E5%B7%A5%E4%BD%9C'
+curl -s http://127.0.0.1:3000/api/tags
 
 # 获取、修改、删除（把 1 换成实际的 id）
 curl -s http://127.0.0.1:3000/api/todos/1
@@ -231,9 +257,18 @@ CREATE TABLE IF NOT EXISTS todos (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS todo_tags (
+  todo_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL CHECK (length(trim(tag)) > 0),
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (todo_id, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 ```
 
-数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
+标签单独存放在 `todo_tags` 表中，`position` 保留标签顺序。旧数据库在启动时会自动创建该表，已有 Todo 的标签为空数组。数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
 
 ## 项目结构
 
@@ -284,8 +319,8 @@ test/
 这是先完成后端 CRUD 和简易 TUI 的第一阶段版本，目前：
 
 - 单用户、无鉴权、无多设备同步；
-- TUI 只管理标题、描述和完成状态，没有截止日期、优先级、标签；
+- TUI 只管理标题、描述、标签和完成状态，没有截止日期、优先级；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
 - 没有提供浏览器 Web 界面或 CORS 支持。
 
-后续可以在这个后端之上增加 Web 前端、截止日期、标签、搜索、分页以及鉴权。
+后续可以在这个后端之上增加 Web 前端、截止日期、搜索、分页以及鉴权。

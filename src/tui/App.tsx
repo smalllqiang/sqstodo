@@ -11,6 +11,7 @@ import { ConfirmDelete } from './ConfirmDelete.js';
 import { TodoForm } from './TodoForm.js';
 import {
   FILTER_LABELS,
+  collectTags,
   countTodos,
   filterTodos,
   getErrorMessage,
@@ -28,8 +29,8 @@ type FormState =
 
 const MAX_ITEM_WINDOW = 7;
 // Borders, header, tabs, scroll hints, detail, status and key hints add up to
-// 15 rows in the list screen.
-const CHROME_ROWS = 15;
+// 16 rows in the list screen.
+const CHROME_ROWS = 16;
 
 function useTerminalSize(): { columns: number; rows: number } {
   const [size, setSize] = useState({
@@ -63,6 +64,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
 
   const [todos, setTodos] = useState<Todo[]>([]);
   const [filter, setFilter] = useState<TodoFilter>('all');
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -98,8 +100,18 @@ export function App({ api, apiBaseUrl }: AppProps) {
     };
   }, [api]);
 
-  const visibleTodos = useMemo(() => filterTodos(todos, filter), [todos, filter]);
+  const availableTags = useMemo(() => collectTags(todos), [todos]);
+  const visibleTodos = useMemo(
+    () => filterTodos(todos, filter, tagFilter),
+    [todos, filter, tagFilter],
+  );
   const counts = useMemo(() => countTodos(todos), [todos]);
+
+  useEffect(() => {
+    if (tagFilter !== null && !availableTags.includes(tagFilter)) {
+      setTagFilter(null);
+    }
+  }, [availableTags, tagFilter]);
 
   const foundIndex = visibleTodos.findIndex((todo) => todo.id === selectedId);
   const selectedIndex =
@@ -177,6 +189,17 @@ export function App({ api, apiBaseUrl }: AppProps) {
     }
   };
 
+  const cycleTagFilter = (): void => {
+    if (availableTags.length === 0) {
+      return;
+    }
+    const currentPosition =
+      tagFilter === null ? 0 : availableTags.indexOf(tagFilter) + 1;
+    const nextPosition = (currentPosition + 1) % (availableTags.length + 1);
+    const nextTag = nextPosition === 0 ? null : availableTags[nextPosition - 1] ?? null;
+    setTagFilter(nextTag);
+  };
+
   const moveSelection = (delta: number): void => {
     if (visibleTodos.length === 0) {
       return;
@@ -202,6 +225,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       const created = await api.create(input);
       setTodos((current) => [created, ...current.filter((todo) => todo.id !== created.id)]);
       setFilter('all');
+      setTagFilter(null);
       setSelectedId(created.id);
       setForm(null);
       setErrorMessage(null);
@@ -212,6 +236,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     const updated = await api.update(form.todo.id, {
       title: input.title,
       description: input.description,
+      tags: input.tags,
     });
     setTodos((current) =>
       current.map((todo) => (todo.id === updated.id ? updated : todo)),
@@ -295,6 +320,12 @@ export function App({ api, apiBaseUrl }: AppProps) {
     }
     if (input === 'r' || input === 'R') {
       void refresh();
+      return;
+    }
+    if (input === 't' || input === 'T') {
+      if (hasLoaded) {
+        cycleTagFilter();
+      }
     }
   });
 
@@ -305,7 +336,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
         mode={form.mode}
         initial={
           form.mode === 'edit'
-            ? { title: form.todo.title, description: form.todo.description }
+            ? {
+                title: form.todo.title,
+                description: form.todo.description,
+                tags: form.todo.tags,
+              }
             : undefined
         }
         width={frameWidth}
@@ -332,6 +367,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
     Math.max(8, contentWidth - 11),
   );
   const titleWidth = Math.max(10, contentWidth - 5);
+  const tags = selectedTodo?.tags ?? [];
+  const tagsText =
+    tags.length > 0 ? tags.map((tag) => `#${tag}`).join(' ') : '（无）';
   const description = selectedTodo?.description
     ? truncateToWidth(selectedTodo.description, Math.max(10, contentWidth - 8))
     : '（无）';
@@ -373,6 +411,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
             </Text>
           );
         })}
+        {tagFilter !== null ? (
+          <Text color="magenta">
+            {` #${truncateToWidth(tagFilter, Math.max(8, contentWidth - 20))} `}
+          </Text>
+        ) : null}
       </Box>
 
       <Box marginTop={1} flexDirection="column">
@@ -418,14 +461,28 @@ export function App({ api, apiBaseUrl }: AppProps) {
         </Text>
       </Box>
 
-      <Box marginTop={1}>
+      <Box marginTop={1} flexDirection="column">
         {selectedTodo !== null ? (
-          <Text wrap="truncate-end">
-            <Text bold>描述 </Text>
-            <Text dimColor>{description}</Text>
-          </Text>
+          <>
+            <Text wrap="truncate-end">
+              <Text bold>标签 </Text>
+              <Text
+                color={tags.length > 0 ? 'magenta' : undefined}
+                dimColor={tags.length === 0}
+              >
+                {truncateToWidth(tagsText, Math.max(10, contentWidth - 5))}
+              </Text>
+            </Text>
+            <Text wrap="truncate-end">
+              <Text bold>描述 </Text>
+              <Text dimColor>{description}</Text>
+            </Text>
+          </>
         ) : (
-          <Text> </Text>
+          <>
+            <Text> </Text>
+            <Text> </Text>
+          </>
         )}
       </Box>
 
@@ -442,7 +499,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       </Box>
 
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor>↑↓ 选择 · ←→ 筛选 · 空格 完成</Text>
+        <Text dimColor>↑↓ 选择 · ←→ 筛选 · t 标签 · 空格 完成</Text>
         <Text dimColor>a 新增 · e 编辑 · d 删除 · r 刷新 · q 退出</Text>
       </Box>
     </Box>

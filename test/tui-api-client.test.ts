@@ -34,9 +34,18 @@ test('TodoApiClient creates, lists, updates and deletes todos through the HTTP A
 
   assert.deepEqual(await client.list(), []);
 
-  const first = await client.create({ title: '第一项', description: '描述' });
-  const second = await client.create({ title: '第二项', description: '' });
+  const first = await client.create({
+    title: '第一项',
+    description: '描述',
+    tags: ['工作', '紧急'],
+  });
+  const second = await client.create({
+    title: '第二项',
+    description: '',
+    tags: ['工作'],
+  });
   assert.equal(first.completed, false);
+  assert.deepEqual(first.tags, ['工作', '紧急']);
   assert.deepEqual(
     (await client.list()).map((todo) => todo.id),
     [second.id, first.id],
@@ -55,6 +64,10 @@ test('TodoApiClient creates, lists, updates and deletes todos through the HTTP A
   assert.deepEqual(
     (await client.list('active')).map((todo) => todo.id),
     [second.id],
+  );
+  assert.deepEqual(
+    (await client.list('all', '紧急')).map((todo) => todo.id),
+    [first.id],
   );
 
   await client.delete(first.id);

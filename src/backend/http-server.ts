@@ -3,6 +3,7 @@ import {
   ValidationError,
   formatValidationMessage,
   parseTodoFilter,
+  parseTodoTag,
   validateCreateInput,
   validateUpdateInput,
 } from '../domain/todo.js';
@@ -209,7 +210,8 @@ async function handleRequest(
   if (pathname === '/api/todos') {
     if (method === 'GET') {
       const filter = parseTodoFilter(url.searchParams.get('status'));
-      sendJson(response, 200, { todos: store.list(filter) });
+      const tag = parseTodoTag(url.searchParams.get('tag'));
+      sendJson(response, 200, { todos: store.list(filter, tag) });
       return;
     }
 
@@ -222,6 +224,15 @@ async function handleRequest(
     }
 
     sendMethodNotAllowed(request, response, ['GET', 'POST']);
+    return;
+  }
+
+  if (pathname === '/api/tags') {
+    if (method !== 'GET') {
+      sendMethodNotAllowed(request, response, ['GET']);
+      return;
+    }
+    sendJson(response, 200, { tags: store.listTags() });
     return;
   }
 

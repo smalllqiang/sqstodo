@@ -7,14 +7,31 @@ export const FILTER_LABELS: Record<TodoFilter, string> = {
   completed: '已完成',
 };
 
-export function filterTodos(todos: Todo[], filter: TodoFilter): Todo[] {
+export function filterTodos(
+  todos: Todo[],
+  filter: TodoFilter,
+  tag: string | null = null,
+): Todo[] {
+  let filtered = todos;
   if (filter === 'active') {
-    return todos.filter((todo) => !todo.completed);
+    filtered = filtered.filter((todo) => !todo.completed);
+  } else if (filter === 'completed') {
+    filtered = filtered.filter((todo) => todo.completed);
   }
-  if (filter === 'completed') {
-    return todos.filter((todo) => todo.completed);
+  if (tag !== null) {
+    filtered = filtered.filter((todo) => todo.tags.includes(tag));
   }
-  return todos;
+  return filtered;
+}
+
+export function collectTags(todos: Todo[]): string[] {
+  const tags = new Set<string>();
+  for (const todo of todos) {
+    for (const tag of todo.tags) {
+      tags.add(tag);
+    }
+  }
+  return [...tags].sort((left, right) => left.localeCompare(right));
 }
 
 export function countTodos(todos: Todo[]): Record<TodoFilter, number> {
