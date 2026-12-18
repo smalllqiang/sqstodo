@@ -414,3 +414,110 @@ test('TUI adds, edits, displays and filters tags', async () => {
     view.unmount();
   }
 });
+
+test('TUI applies and clears a boolean tag filter expression', async () => {
+  const api = new FakeTodoApi();
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  api.seed([
+    {
+      id: 1,
+      title: '甲乙',
+      description: '',
+      completed: false,
+      tags: ['1', '2'],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    {
+      id: 2,
+      title: '只有三',
+      description: '',
+      completed: false,
+      tags: ['3'],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    {
+      id: 3,
+      title: '无标签',
+      description: '',
+      completed: false,
+      tags: [],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    {
+      id: 4,
+      title: '只有一',
+      description: '',
+      completed: false,
+      tags: ['1'],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+  ]);
+
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitFor(
+      view,
+      (frame) =>
+        frame.includes('甲乙') &&
+        frame.includes('只有三') &&
+        frame.includes('无标签') &&
+        frame.includes('只有一'),
+      '加载全部待办',
+    );
+
+    // Apply (1 AND 2) OR (NOT 3): only the todo tagged 3 is excluded.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    await waitForText(view, '(1 AND 2) OR (NOT 3)');
+    view.stdin.write('(1 AND 2) OR (NOT 3)');
+    await waitForText(view, '(1 AND 2) OR (NOT 3)');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) =>
+        frame.includes('已应用标签筛选') &&
+        frame.includes('甲乙') &&
+        frame.includes('无标签') &&
+        frame.includes('只有一') &&
+        !frame.includes('只有三'),
+      '应用标签表达式筛选',
+    );
+
+    // An invalid expression keeps the filter screen open with an error.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('1 AND');
+    await waitForText(view, '1 AND');
+    view.stdin.write('\r');
+    await waitForText(view, '筛选表达式错误');
+    assert.ok(stripAnsi(view.lastFrame() ?? '').includes('标签筛选'));
+
+    // Escape cancels without changing the applied filter.
+    view.stdin.write('\u001b');
+    await waitFor(
+      view,
+      (frame) => frame.includes('甲乙') && !frame.includes('只有三') && !frame.includes('标签筛选'),
+      '取消输入返回筛选结果',
+    );
+
+    // An empty expression clears the filter and shows every todo again.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) =>
+        frame.includes('已清除标签筛选') &&
+        frame.includes('只有三') &&
+        frame.includes('甲乙'),
+      '清除标签表达式筛选',
+    );
+  } finally {
+    view.unmount();
+  }
+});

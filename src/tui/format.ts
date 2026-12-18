@@ -1,5 +1,6 @@
 import stringWidth from 'string-width';
 import type { Todo, TodoFilter } from '../domain/todo.js';
+import { matchesTagExpression, type TagExpression } from '../domain/tag-filter.js';
 
 export const FILTER_LABELS: Record<TodoFilter, string> = {
   all: '全部',
@@ -11,6 +12,7 @@ export function filterTodos(
   todos: Todo[],
   filter: TodoFilter,
   tag: string | null = null,
+  tagExpression: TagExpression | null = null,
 ): Todo[] {
   let filtered = todos;
   if (filter === 'active') {
@@ -20,6 +22,9 @@ export function filterTodos(
   }
   if (tag !== null) {
     filtered = filtered.filter((todo) => todo.tags.includes(tag));
+  }
+  if (tagExpression !== null) {
+    filtered = filtered.filter((todo) => matchesTagExpression(tagExpression, todo.tags));
   }
   return filtered;
 }

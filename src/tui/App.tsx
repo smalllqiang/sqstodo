@@ -6,8 +6,10 @@ import {
   type Todo,
   type TodoFilter,
 } from '../domain/todo.js';
+import type { TagExpression } from '../domain/tag-filter.js';
 import type { TodoApi } from './api-client.js';
 import { ConfirmDelete } from './ConfirmDelete.js';
+import { TagFilterInput } from './TagFilterInput.js';
 import { TodoForm } from './TodoForm.js';
 import {
   FILTER_LABELS,
@@ -65,6 +67,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [filter, setFilter] = useState<TodoFilter>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [tagExpression, setTagExpression] = useState<{
+    text: string;
+    ast: TagExpression;
+  } | null>(null);
+  const [filterEditing, setFilterEditing] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -102,8 +109,8 @@ export function App({ api, apiBaseUrl }: AppProps) {
 
   const availableTags = useMemo(() => collectTags(todos), [todos]);
   const visibleTodos = useMemo(
-    () => filterTodos(todos, filter, tagFilter),
-    [todos, filter, tagFilter],
+    () => filterTodos(todos, filter, tagFilter, tagExpression?.ast ?? null),
+    [todos, filter, tagFilter, tagExpression],
   );
   const counts = useMemo(() => countTodos(todos), [todos]);
 
@@ -193,6 +200,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     if (availableTags.length === 0) {
       return;
     }
+    setTagExpression(null);
     const currentPosition =
       tagFilter === null ? 0 : availableTags.indexOf(tagFilter) + 1;
     const nextPosition = (currentPosition + 1) % (availableTags.length + 1);
@@ -226,6 +234,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       setTodos((current) => [created, ...current.filter((todo) => todo.id !== created.id)]);
       setFilter('all');
       setTagFilter(null);
+      setTagExpression(null);
       setSelectedId(created.id);
       setForm(null);
       setErrorMessage(null);
@@ -255,7 +264,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
   };
 
   useInput((input, key) => {
-    if (form !== null || deleteTarget !== null) {
+    if (form !== null || deleteTarget !== null || filterEditing) {
       return;
     }
     if (key.ctrl || key.meta) {
@@ -326,8 +335,36 @@ export function App({ api, apiBaseUrl }: AppProps) {
       if (hasLoaded) {
         cycleTagFilter();
       }
+      return;
+    }
+    if (input === 'f' || input === 'F') {
+      if (hasLoaded) {
+        setNotice(null);
+        setErrorMessage(null);
+        setFilterEditing(true);
+      }
     }
   });
+
+  if (filterEditing) {
+    return (
+      <TagFilterInput
+        width={frameWidth}
+        onSubmit={(expression, text) => {
+          if (expression === null) {
+            setTagExpression(null);
+          } else {
+            setTagExpression({ text, ast: expression });
+            setTagFilter(null);
+          }
+          setFilterEditing(false);
+          setErrorMessage(null);
+          setNotice(expression === null ? '已清除标签筛选' : '已应用标签筛选');
+        }}
+        onCancel={() => setFilterEditing(false)}
+      />
+    );
+  }
 
   if (form !== null) {
     return (
@@ -377,7 +414,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
     ? '正在加载…'
     : !hasLoaded
       ? '列表加载失败，按 r 重试'
-      : filter === 'all'
+      : todos.length === 0
         ? '还没有 Todo，按 a 新增一个'
         : '当前筛选下没有 Todo';
 
@@ -414,6 +451,11 @@ export function App({ api, apiBaseUrl }: AppProps) {
         {tagFilter !== null ? (
           <Text color="magenta">
             {` #${truncateToWidth(tagFilter, Math.max(8, contentWidth - 20))} `}
+          </Text>
+        ) : null}
+        {tagExpression !== null ? (
+          <Text color="magenta">
+            {` 筛选 ${truncateToWidth(tagExpression.text, Math.max(10, contentWidth - 28))} `}
           </Text>
         ) : null}
       </Box>
@@ -499,7 +541,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       </Box>
 
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor>↑↓ 选择 · ←→ 筛选 · t 标签 · 空格 完成</Text>
+        <Text dimColor>↑↓ 选择 · ←→ 状态 · t 标签 · f 表达式</Text>
         <Text dimColor>a 新增 · e 编辑 · d 删除 · r 刷新 · q 退出</Text>
       </Box>
     </Box>
