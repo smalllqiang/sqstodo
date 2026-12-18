@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import {
-  TODO_FILTERS,
+  isReservedTag,
   type CreateTodoInput,
   type Todo,
-  type TodoFilter,
 } from '../domain/todo.js';
 import type { TagExpression } from '../domain/tag-filter.js';
 import type { TodoApi } from './api-client.js';
@@ -12,9 +11,7 @@ import { ConfirmDelete } from './ConfirmDelete.js';
 import { TagFilterInput } from './TagFilterInput.js';
 import { TodoForm } from './TodoForm.js';
 import {
-  FILTER_LABELS,
   collectTags,
-  countTodos,
   filterTodos,
   formatTodoSchedule,
   getErrorMessage,
@@ -66,7 +63,6 @@ export function App({ api, apiBaseUrl }: AppProps) {
   const itemWindow = Math.max(1, Math.min(MAX_ITEM_WINDOW, rows - CHROME_ROWS));
 
   const [todos, setTodos] = useState<Todo[]>([]);
-  const [filter, setFilter] = useState<TodoFilter>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [tagExpression, setTagExpression] = useState<{
     text: string;
@@ -110,10 +106,9 @@ export function App({ api, apiBaseUrl }: AppProps) {
 
   const availableTags = useMemo(() => collectTags(todos), [todos]);
   const visibleTodos = useMemo(
-    () => filterTodos(todos, filter, tagFilter, tagExpression?.ast ?? null),
-    [todos, filter, tagFilter, tagExpression],
+    () => filterTodos(todos, tagFilter, tagExpression?.ast ?? null),
+    [todos, tagFilter, tagExpression],
   );
-  const counts = useMemo(() => countTodos(todos), [todos]);
 
   useEffect(() => {
     if (tagFilter !== null && !availableTags.includes(tagFilter)) {
@@ -192,15 +187,6 @@ export function App({ api, apiBaseUrl }: AppProps) {
     }
   };
 
-  const changeFilter = (delta: number): void => {
-    const currentIndex = TODO_FILTERS.indexOf(filter);
-    const nextIndex = (currentIndex + delta + TODO_FILTERS.length) % TODO_FILTERS.length;
-    const nextFilter = TODO_FILTERS[nextIndex];
-    if (nextFilter !== undefined) {
-      setFilter(nextFilter);
-    }
-  };
-
   const cycleTagFilter = (): void => {
     if (availableTags.length === 0) {
       return;
@@ -237,7 +223,6 @@ export function App({ api, apiBaseUrl }: AppProps) {
     if (form.mode === 'create') {
       const created = await api.create(input);
       setTodos((current) => [created, ...current.filter((todo) => todo.id !== created.id)]);
-      setFilter('all');
       setTagFilter(null);
       setTagExpression(null);
       setSelectedId(created.id);
@@ -293,14 +278,6 @@ export function App({ api, apiBaseUrl }: AppProps) {
     }
     if (key.downArrow || input === 'j') {
       moveSelection(1);
-      return;
-    }
-    if (key.leftArrow) {
-      changeFilter(-1);
-      return;
-    }
-    if (key.rightArrow) {
-      changeFilter(1);
       return;
     }
     if (input === ' ') {
@@ -384,7 +361,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
             ? {
                 title: form.todo.title,
                 description: form.todo.description,
-                tags: form.todo.tags,
+                tags: form.todo.tags.filter((tag) => !isReservedTag(tag)),
                 startTime: form.todo.startTime,
                 endTime: form.todo.endTime,
                 repeatInterval: form.todo.repeatInterval,
@@ -451,20 +428,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       </Box>
 
       <Box marginTop={1} gap={2}>
-        {TODO_FILTERS.map((item) => {
-          const active = item === filter;
-          return (
-            <Text
-              key={item}
-              color={active ? 'cyan' : undefined}
-              bold={active}
-              inverse={active}
-              dimColor={!active}
-            >
-              {` ${FILTER_LABELS[item]} ${counts[item]} `}
-            </Text>
-          );
-        })}
+        <Text dimColor>{` 全部 ${todos.length} `}</Text>
         {tagFilter !== null ? (
           <Text color="magenta">
             {` #${truncateToWidth(tagFilter, Math.max(8, contentWidth - 20))} `}
@@ -565,7 +529,7 @@ export function App({ api, apiBaseUrl }: AppProps) {
       </Box>
 
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor>↑↓ 选择 · ←→ 状态 · t 标签 · f 表达式</Text>
+        <Text dimColor>↑↓ 选择 · t 标签 · f 表达式</Text>
         <Text dimColor>a 新增 · e 编辑 · d 删除 · r 刷新 · q 退出</Text>
       </Box>
     </Box>

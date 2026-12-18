@@ -92,7 +92,7 @@ test('POST creates a todo with normalized fields and a Location header', async (
   assert.equal(todo.startTime, null);
   assert.equal(todo.endTime, null);
   assert.equal(todo.repeatInterval, null);
-  assert.deepEqual(todo.tags, []);
+  assert.deepEqual(todo.tags, ['未完成的']);
   assert.match(todo.createdAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.match(todo.updatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   assert.equal(response.headers.get('location'), `/api/todos/${todo.id}`);
@@ -292,7 +292,7 @@ test('tags can be normalized on create, replaced on update, filtered and listed'
   });
   assert.equal(normalizedResponse.status, 200);
   const normalized = await readJson<Todo>(normalizedResponse);
-  assert.deepEqual(normalized.tags, ['工作', '紧急']);
+  assert.deepEqual(normalized.tags, ['工作', '紧急', '未完成的']);
 
   const secondResponse = await call('POST', '/api/todos', {
     title: '第二个',
@@ -301,7 +301,7 @@ test('tags can be normalized on create, replaced on update, filtered and listed'
   });
   assert.equal(secondResponse.status, 201);
   const second = await readJson<Todo>(secondResponse);
-  assert.deepEqual(second.tags, ['工作']);
+  assert.deepEqual(second.tags, ['工作', '未完成的']);
 
   const filteredResponse = await call('GET', '/api/todos?tag=%E5%B7%A5%E4%BD%9C');
   assert.equal(filteredResponse.status, 200);
@@ -325,6 +325,8 @@ test('tags can be normalized on create, replaced on update, filtered and listed'
   assert.deepEqual(await readJson<unknown>(tagsResponse), {
     tags: [
       { tag: '工作', count: 2 },
+      { tag: '完成的', count: 1 },
+      { tag: '未完成的', count: 1 },
       { tag: '紧急', count: 1 },
     ],
   });
@@ -332,10 +334,15 @@ test('tags can be normalized on create, replaced on update, filtered and listed'
   const clearedResponse = await call('PATCH', `/api/todos/${second.id}`, {
     tags: [],
   });
-  assert.deepEqual((await readJson<Todo>(clearedResponse)).tags, []);
+  assert.deepEqual((await readJson<Todo>(clearedResponse)).tags, ['完成的']);
   const tagsAfterClear = await call('GET', '/api/tags');
   assert.deepEqual(await readJson<unknown>(tagsAfterClear), {
-    tags: [{ tag: '工作', count: 1 }, { tag: '紧急', count: 1 }],
+    tags: [
+      { tag: '完成的', count: 1 },
+      { tag: '工作', count: 1 },
+      { tag: '未完成的', count: 1 },
+      { tag: '紧急', count: 1 },
+    ],
   });
 });
 
@@ -352,6 +359,26 @@ test('invalid tags are rejected with field details', async () => {
     {
       tags: Array.from({ length: TODO_MAX_TAGS + 1 }, (_, index) => `tag-${index}`),
       message: `最多 ${TODO_MAX_TAGS} 个标签`,
+    },
+    {
+      tags: ['完成的'],
+      message: '标签「完成的」是系统保留标签，不能由用户修改',
+    },
+    {
+      tags: ['未完成的'],
+      message: '标签「未完成的」是系统保留标签，不能由用户修改',
+    },
+    {
+      tags: ['循环的'],
+      message: '标签「循环的」是系统保留标签，不能由用户修改',
+    },
+    {
+      tags: ['过期的'],
+      message: '标签「过期的」是系统保留标签，不能由用户修改',
+    },
+    {
+      tags: ['未开始的'],
+      message: '标签「未开始的」是系统保留标签，不能由用户修改',
     },
   ];
 
@@ -374,7 +401,7 @@ test('invalid tags are rejected with field details', async () => {
   }
 
   const unchanged = await call('GET', `/api/todos/${todo.id}`);
-  assert.deepEqual((await readJson<Todo>(unchanged)).tags, []);
+  assert.deepEqual((await readJson<Todo>(unchanged)).tags, ['未完成的']);
 
   const invalidTagQuery = await call('GET', '/api/todos?tag=%20');
   assert.equal(invalidTagQuery.status, 400);
@@ -383,6 +410,59 @@ test('invalid tags are rejected with field details', async () => {
   const postTags = await call('POST', '/api/tags', { tag: '工作' });
   assert.equal(postTags.status, 405);
   assert.equal(postTags.headers.get('allow'), 'GET');
+});
+
+test('system tags change with state and time and can be used for filtering', async () => {
+  const plain = await createTodo('普通待办');
+  assert.deepEqual(plain.tags, ['未完成的']);
+
+  const completed = await readJson<Todo>(
+    await call('PATCH', `/api/todos/${plain.id}`, { completed: true }),
+  );
+  assert.deepEqual(completed.tags, ['完成的']);
+
+  const reopened = await readJson<Todo>(
+    await call('PATCH', `/api/todos/${plain.id}`, { completed: false }),
+  );
+  assert.deepEqual(reopened.tags, ['未完成的']);
+
+  const scheduledResponse = await call('POST', '/api/todos', {
+    title: '远期循环任务',
+    startTime: '9999-01-01 00:00',
+    endTime: '2000-01-01 00:00',
+    repeatInterval: 30,
+  });
+  assert.equal(scheduledResponse.status, 201);
+  const scheduled = await readJson<Todo>(scheduledResponse);
+  assert.deepEqual(scheduled.tags, ['未完成的', '循环的', '过期的', '未开始的']);
+
+  const completedFilter = await call(
+    'GET',
+    `/api/todos?tag=${encodeURIComponent('完成的')}`,
+  );
+  assert.deepEqual(
+    describeTodoIds((await readJson<{ todos: Todo[] }>(completedFilter)).todos),
+    [],
+  );
+
+  const expiredFilter = await call(
+    'GET',
+    `/api/todos?tag=${encodeURIComponent('过期的')}`,
+  );
+  assert.deepEqual(
+    describeTodoIds((await readJson<{ todos: Todo[] }>(expiredFilter)).todos),
+    [scheduled.id],
+  );
+
+  const tagsResponse = await call('GET', '/api/tags');
+  assert.deepEqual(await readJson<unknown>(tagsResponse), {
+    tags: [
+      { tag: '未完成的', count: 2 },
+      { tag: '循环的', count: 1 },
+      { tag: '未开始的', count: 1 },
+      { tag: '过期的', count: 1 },
+    ],
+  });
 });
 
 test('schedule fields are normalized and recurring todos shift instead of completing', async () => {

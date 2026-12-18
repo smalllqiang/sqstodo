@@ -6,6 +6,7 @@ import {
   TODO_REPEAT_INTERVAL_MAX_DAYS,
   TODO_TAG_MAX_LENGTH,
   TODO_TITLE_MAX_LENGTH,
+  isReservedTag,
   normalizeTodoTime,
   splitTagText,
   type CreateTodoInput,
@@ -111,6 +112,9 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
   const validateTags = (value: string): string | null => {
     const tags = splitTagText(value);
     for (const tag of tags) {
+      if (isReservedTag(tag)) {
+        return `标签「${tag}」是系统保留标签，不能手动设置`;
+      }
       if (characterCount(tag) > TODO_TAG_MAX_LENGTH) {
         return `标签最多 ${TODO_TAG_MAX_LENGTH} 个字符`;
       }
@@ -367,11 +371,16 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
       </Box>
 
       <Box marginTop={1}>
-        <Text dimColor>
-          {mode === 'create'
-            ? '时间可留空；设置循环间隔需填写开始或结束时间。'
-            : '完成状态请在列表中切换；有循环间隔的 Todo 完成时会自动顺延。'}
-        </Text>
+        <Box flexDirection="column">
+          <Text dimColor>
+            {mode === 'create'
+              ? '时间可留空；设置循环间隔需填写开始或结束时间。'
+              : '完成状态请在列表中切换；有循环间隔的 Todo 完成时会自动顺延。'}
+          </Text>
+          <Text dimColor>
+            系统标签（完成的、未完成的、循环的、过期的、未开始的）由系统自动维护。
+          </Text>
+        </Box>
       </Box>
     </Box>
   );

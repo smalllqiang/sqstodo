@@ -45,7 +45,7 @@ test('TodoApiClient creates, lists, updates and deletes todos through the HTTP A
     tags: ['工作'],
   });
   assert.equal(first.completed, false);
-  assert.deepEqual(first.tags, ['工作', '紧急']);
+  assert.deepEqual(first.tags, ['工作', '紧急', '未完成的']);
   assert.deepEqual(
     (await client.list()).map((todo) => todo.id),
     [second.id, first.id],

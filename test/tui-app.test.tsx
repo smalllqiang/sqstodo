@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { render } from 'ink-testing-library';
 import {
   addDaysToTodoTime,
+  buildTodoTags,
+  isReservedTag,
   type CreateTodoInput,
   type Todo,
   type TodoFilter,
@@ -10,7 +12,6 @@ import {
 } from '../src/domain/todo.js';
 import { App } from '../src/tui/App.js';
 import type { TodoApi } from '../src/tui/api-client.js';
-import { filterTodos } from '../src/tui/format.js';
 
 type View = ReturnType<typeof render>;
 
@@ -19,17 +20,34 @@ class FakeTodoApi implements TodoApi {
   failNextList = false;
   private nextId = 1;
 
-  async list(filter: TodoFilter = 'all'): Promise<Todo[]> {
+  private withSystemTags(todo: Todo): Todo {
+    const userTags = todo.tags.filter((tag) => !isReservedTag(tag));
+    return { ...todo, tags: buildTodoTags(userTags, todo) };
+  }
+
+  async list(filter: TodoFilter = 'all', tag?: string): Promise<Todo[]> {
     if (this.failNextList) {
       this.failNextList = false;
       throw new Error('后端暂时不可用');
     }
-    return filterTodos(this.todos, filter).map((todo) => ({ ...todo }));
+    let filtered = this.todos;
+    if (filter === 'active') {
+      filtered = filtered.filter((todo) => !todo.completed);
+    } else if (filter === 'completed') {
+      filtered = filtered.filter((todo) => todo.completed);
+    }
+    const visible = filtered.map((todo) => this.withSystemTags(todo));
+    return tag === undefined
+      ? visible
+      : visible.filter((todo) => todo.tags.includes(tag));
   }
 
   seed(todos: Todo[]): void {
     for (const todo of todos) {
-      this.todos.push(todo);
+      this.todos.push({
+        ...todo,
+        tags: todo.tags.filter((tag) => !isReservedTag(tag)),
+      });
       this.nextId = Math.max(this.nextId, todo.id + 1);
     }
   }
@@ -49,7 +67,7 @@ class FakeTodoApi implements TodoApi {
       updatedAt: now,
     };
     this.todos.unshift(todo);
-    return { ...todo };
+    return this.withSystemTags(todo);
   }
 
   async update(id: number, input: UpdateTodoInput): Promise<Todo> {
@@ -85,7 +103,7 @@ class FakeTodoApi implements TodoApi {
       tags: input.tags === undefined ? current.tags : [...input.tags],
     };
     this.todos[index] = updated;
-    return { ...updated };
+    return this.withSystemTags(updated);
   }
 
   async delete(id: number): Promise<void> {
@@ -193,25 +211,51 @@ test('TUI adds, toggles, edits, filters and deletes todos', async () => {
     await waitFor(view, (frame) => frame.includes('已删除：第二项 改') && frame.includes('第一项'), '确认删除');
     assert.deepEqual(api.todos.map((todo) => todo.title), ['第一项']);
 
-    // Filter to active (the remaining todo is completed, so the list is empty).
-    view.stdin.write('\u001b[C');
-    await waitFor(view, (frame) => frame.includes('当前筛选下没有 Todo') && frame.includes('待办 0'), '待办筛选');
+    // Filter with the system tag 未完成的: the remaining todo is completed, so the list is empty.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('未完成的');
+    await waitForText(view, '未完成的');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) => frame.includes('已应用标签筛选') && frame.includes('当前筛选下没有 Todo'),
+      '未完成标签筛选',
+    );
 
-    // Filter to completed; the remaining todo is visible. Toggle it back and it leaves the view.
-    view.stdin.write('\u001b[C');
-    await waitFor(view, (frame) => frame.includes('第一项') && !frame.includes('当前筛选下没有 Todo'), '已完成筛选');
+    // Clear the filter, then filter with 完成的. Toggling completion removes the matching todo.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) => frame.includes('已清除标签筛选') && frame.includes('第一项'),
+      '清除标签筛选',
+    );
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('完成的');
+    await waitForText(view, '完成的');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && !frame.includes('当前筛选下没有 Todo'),
+      '完成标签筛选',
+    );
     view.stdin.write(' ');
     await waitFor(
       view,
       (frame) => frame.includes('已恢复为待办') && frame.includes('当前筛选下没有 Todo'),
-      '在已完成筛选中恢复待办',
+      '在完成标签筛选中恢复待办',
     );
     assert.equal(api.todos[0]?.completed, false);
 
-    // Move left back to the active filter; the restored todo is visible again.
-    view.stdin.write('\u001b[D');
+    // Clear the expression to see the restored todo and its system tag again.
+    view.stdin.write('f');
+    await waitForText(view, 'Enter 应用');
+    view.stdin.write('\r');
     await waitForText(view, '第一项');
-    assert.match(stripAnsi(view.lastFrame() ?? ''), /待办 1/);
+    assert.match(stripAnsi(view.lastFrame() ?? ''), /#未完成的/);
   } finally {
     view.unmount();
   }
@@ -413,7 +457,7 @@ test('TUI adds, edits, displays and filters tags', async () => {
     assert.deepEqual(api.todos[1]?.tags, ['工作', '紧急', '加急']);
     await waitForText(view, '#工作 #紧急 #加急');
 
-    // Cycle tag filters: 工作 -> 加急 -> 紧急 -> 生活 -> 全部.
+    // Cycle tag filters: 工作 -> 加急 -> 紧急 -> 生活 -> 未完成的 -> 全部 -> 工作.
     view.stdin.write('t');
     await waitFor(
       view,
@@ -442,7 +486,15 @@ test('TUI adds, edits, displays and filters tags', async () => {
     await waitFor(
       view,
       (frame) => frame.includes('第一项') && frame.includes('第二项'),
-      '取消标签筛选',
+      '按未完成标签筛选',
+    );
+    view.stdin.write('t');
+    await sleep(30);
+    view.stdin.write('t');
+    await waitFor(
+      view,
+      (frame) => frame.includes('第一项') && !frame.includes('第二项'),
+      '回到全部标签后重新按工作标签筛选',
     );
   } finally {
     view.unmount();
@@ -612,7 +664,56 @@ test('TUI creates a recurring todo and shifts its times when toggled complete', 
     assert.equal(api.todos[0]?.startTime, '2026-12-26T09:00');
     assert.equal(api.todos[0]?.endTime, '2026-12-27T21:00');
     await waitForText(view, '开始 2026-12-26 09:00 · 结束 2026-12-27 21:00 · 每 7 天');
-    assert.match(stripAnsi(view.lastFrame() ?? ''), /已完成 0/);
+    await waitForText(view, '#循环的');
+    await waitForText(view, '#未完成的');
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI hides system tags from the edit form and rejects manually setting them', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('带标签');
+    await waitForText(view, '带标签');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('工作');
+    await waitForText(view, '工作');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    await waitForText(view, '#工作 #未完成的');
+
+    view.stdin.write('e');
+    await waitForText(view, '编辑 Todo');
+    await waitForText(view, '工作');
+    assert.ok(!stripAnsi(view.lastFrame() ?? '').includes('工作, 未完成的'));
+
+    // description -> tags
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write('\t');
+    await sleep(20);
+    view.stdin.write(', 完成的');
+    await waitForText(view, '工作, 完成的');
+    view.stdin.write('\r');
+    await waitForText(view, '标签「完成的」是系统保留标签，不能手动设置');
+    assert.deepEqual(api.todos[0]?.tags, ['工作']);
+
+    view.stdin.write('\u001b');
+    await waitFor(
+      view,
+      (frame) => !frame.includes('编辑 Todo') && frame.includes('#工作 #未完成的'),
+      '取消编辑后保留系统标签',
+    );
   } finally {
     view.unmount();
   }

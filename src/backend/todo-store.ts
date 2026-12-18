@@ -9,8 +9,11 @@ import type {
   UpdateTodoInput,
 } from '../domain/todo.js';
 import {
+  TODO_RESERVED_TAGS,
   ValidationError,
   addDaysToTodoTime,
+  buildTodoTags,
+  isReservedTag,
   isValidRepeatInterval,
   normalizeTodoTime,
   recurrenceInvariantError,
@@ -47,20 +50,6 @@ const LIST_QUERIES: Record<TodoFilter, string> = {
   completed: 'SELECT * FROM todos WHERE completed = 1 ORDER BY created_at DESC, id DESC',
 };
 
-const TAG_LIST_QUERIES: Record<TodoFilter, string> = {
-  all: `SELECT * FROM todos
-        WHERE EXISTS (SELECT 1 FROM todo_tags WHERE todo_tags.todo_id = todos.id AND todo_tags.tag = ?)
-        ORDER BY created_at DESC, id DESC`,
-  active: `SELECT * FROM todos
-           WHERE completed = 0
-             AND EXISTS (SELECT 1 FROM todo_tags WHERE todo_tags.todo_id = todos.id AND todo_tags.tag = ?)
-           ORDER BY created_at DESC, id DESC`,
-  completed: `SELECT * FROM todos
-              WHERE completed = 1
-                AND EXISTS (SELECT 1 FROM todo_tags WHERE todo_tags.todo_id = todos.id AND todo_tags.tag = ?)
-              ORDER BY created_at DESC, id DESC`,
-};
-
 const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
   ['start_time', 'TEXT'],
   ['end_time', 'TEXT'],
@@ -69,22 +58,39 @@ const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
 
 type SqlRow = Record<string, unknown>;
 
-function rowToTodo(row: SqlRow, tags: string[]): Todo {
+function rowToTodo(row: SqlRow, userTags: readonly string[], now: Date): Todo {
+  const completed = Number(row.completed) === 1;
+  const startTime =
+    row.start_time === null || row.start_time === undefined ? null : String(row.start_time);
+  const endTime =
+    row.end_time === null || row.end_time === undefined ? null : String(row.end_time);
+  const repeatInterval =
+    row.repeat_interval === null || row.repeat_interval === undefined
+      ? null
+      : Number(row.repeat_interval);
   return {
     id: Number(row.id),
     title: String(row.title),
     description: String(row.description),
-    completed: Number(row.completed) === 1,
-    startTime: row.start_time === null || row.start_time === undefined ? null : String(row.start_time),
-    endTime: row.end_time === null || row.end_time === undefined ? null : String(row.end_time),
-    repeatInterval:
-      row.repeat_interval === null || row.repeat_interval === undefined
-        ? null
-        : Number(row.repeat_interval),
-    tags: [...tags],
+    completed,
+    startTime,
+    endTime,
+    repeatInterval,
+    tags: buildTodoTags(userTags, { completed, startTime, endTime, repeatInterval }, now),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
+}
+
+function assertUserManagedTags(tags: readonly string[] | undefined): void {
+  for (const rawTag of tags ?? []) {
+    const tag = rawTag.trim();
+    if (isReservedTag(tag)) {
+      throw new ValidationError({
+        tags: `标签「${tag}」是系统保留标签，不能由用户修改`,
+      });
+    }
+  }
 }
 
 function normalizeStoredTime(
@@ -118,15 +124,32 @@ function isTodoId(id: number): boolean {
   return Number.isSafeInteger(id) && id > 0;
 }
 
+function compareStrings(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  if (left > right) {
+    return 1;
+  }
+  return 0;
+}
+
+export interface TodoStoreOptions {
+  /** Clock used to derive time-based system tags; mainly useful for tests. */
+  now?: () => Date;
+}
+
 export class TodoStore {
   private readonly db: DatabaseSync;
+  private readonly now: () => Date;
   private closed = false;
 
-  constructor(dbPath = 'data/todos.db') {
+  constructor(dbPath = 'data/todos.db', options: TodoStoreOptions = {}) {
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(resolve(dbPath)), { recursive: true });
     }
 
+    this.now = options.now ?? (() => new Date());
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.db.exec('PRAGMA foreign_keys = ON;');
@@ -135,9 +158,11 @@ export class TodoStore {
     }
     this.db.exec(SCHEMA);
     this.migrateColumns();
+    this.removeReservedStoredTags();
   }
 
   create(input: CreateTodoInput): Todo {
+    assertUserManagedTags(input.tags);
     const now = new Date().toISOString();
     const startTime = normalizeStoredTime(input.startTime, 'startTime', '开始时间');
     const endTime = normalizeStoredTime(input.endTime, 'endTime', '结束时间');
@@ -176,39 +201,43 @@ export class TodoStore {
       return undefined;
     }
     const row = this.db.prepare('SELECT * FROM todos WHERE id = ?').get(id);
-    return row === undefined ? undefined : rowToTodo(row, this.readTags(id));
+    return row === undefined ? undefined : rowToTodo(row, this.readTags(id), this.now());
   }
 
   list(filter: TodoFilter = 'all', tag?: string): Todo[] {
-    const rows =
-      tag === undefined
-        ? this.db.prepare(LIST_QUERIES[filter]).all()
-        : this.db.prepare(TAG_LIST_QUERIES[filter]).all(tag);
+    const rows = this.db.prepare(LIST_QUERIES[filter]).all();
     const tagsByTodoId = this.readAllTags();
-    return rows.map((row) =>
-      rowToTodo(row, tagsByTodoId.get(Number(row.id)) ?? []),
+    const now = this.now();
+    const todos = rows.map((row) =>
+      rowToTodo(row, tagsByTodoId.get(Number(row.id)) ?? [], now),
     );
+    if (tag === undefined) {
+      return todos;
+    }
+    return todos.filter((todo) => todo.tags.includes(tag));
   }
 
   listTags(): TodoTagCount[] {
-    const rows = this.db
-      .prepare(
-        `SELECT tag, COUNT(*) AS count
-         FROM todo_tags
-         GROUP BY tag
-         ORDER BY count DESC, tag ASC`,
-      )
-      .all();
-    return rows.map((row) => ({
-      tag: String(row.tag),
-      count: Number(row.count),
-    }));
+    const rows = this.db.prepare('SELECT * FROM todos').all();
+    const tagsByTodoId = this.readAllTags();
+    const now = this.now();
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const todo = rowToTodo(row, tagsByTodoId.get(Number(row.id)) ?? [], now);
+      for (const tag of todo.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((left, right) => right.count - left.count || compareStrings(left.tag, right.tag));
   }
 
   update(id: number, input: UpdateTodoInput): Todo | undefined {
     if (!isTodoId(id)) {
       return undefined;
     }
+    assertUserManagedTags(input.tags);
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -316,7 +345,7 @@ export class TodoStore {
     const rows = this.db
       .prepare('SELECT tag FROM todo_tags WHERE todo_id = ? ORDER BY position ASC')
       .all(todoId);
-    return rows.map((row) => String(row.tag));
+    return rows.map((row) => String(row.tag)).filter((tag) => !isReservedTag(tag));
   }
 
   private readAllTags(): Map<number, string[]> {
@@ -365,6 +394,16 @@ export class TodoStore {
         this.db.exec(`ALTER TABLE todos ADD COLUMN ${name} ${definition}`);
       }
     }
+  }
+
+  private removeReservedStoredTags(): void {
+    if (TODO_RESERVED_TAGS.length === 0) {
+      return;
+    }
+    const placeholders = TODO_RESERVED_TAGS.map(() => '?').join(', ');
+    this.db
+      .prepare(`DELETE FROM todo_tags WHERE tag IN (${placeholders})`)
+      .run(...TODO_RESERVED_TAGS);
   }
 
   close(): void {

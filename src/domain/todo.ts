@@ -4,6 +4,28 @@ export const TODO_TAG_MAX_LENGTH = 50;
 export const TODO_MAX_TAGS = 20;
 export const TODO_REPEAT_INTERVAL_MAX_DAYS = 36500;
 
+/**
+ * Tags maintained automatically by the system. They behave like normal tags
+ * (stored in `Todo.tags`, usable in tag filters and tag statistics) but users
+ * are not allowed to add or remove them manually.
+ */
+export const TODO_SYSTEM_TAGS = {
+  completed: '完成的',
+  incomplete: '未完成的',
+  repeating: '循环的',
+  expired: '过期的',
+  notStarted: '未开始的',
+} as const;
+
+export type TodoSystemTag = (typeof TODO_SYSTEM_TAGS)[keyof typeof TODO_SYSTEM_TAGS];
+
+export const TODO_RESERVED_TAGS: readonly TodoSystemTag[] = Object.values(TODO_SYSTEM_TAGS);
+const RESERVED_TAG_SET = new Set<string>(TODO_RESERVED_TAGS);
+
+export function isReservedTag(tag: string): boolean {
+  return RESERVED_TAG_SET.has(tag);
+}
+
 export const TODO_FILTERS = ['all', 'active', 'completed'] as const;
 export type TodoFilter = (typeof TODO_FILTERS)[number];
 
@@ -130,6 +152,67 @@ export function addDaysToTodoTime(value: string, days: number): string {
   )}:${pad(date.getUTCMinutes())}`;
 }
 
+/** Format a Date as the local minute-precision time used by todo schedules. */
+export function formatLocalTodoTime(date: Date): string {
+  const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
+  return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * Compute the system tags of a todo for the given moment. Completion tags are
+ * mutually exclusive; the other tags are added independently.
+ */
+export function deriveSystemTags(
+  todo: Pick<Todo, 'completed' | 'startTime' | 'endTime' | 'repeatInterval'>,
+  now: Date = new Date(),
+): string[] {
+  const tags: string[] = [
+    todo.completed ? TODO_SYSTEM_TAGS.completed : TODO_SYSTEM_TAGS.incomplete,
+  ];
+  if (todo.repeatInterval !== null) {
+    tags.push(TODO_SYSTEM_TAGS.repeating);
+  }
+
+  const current = formatLocalTodoTime(now);
+  if (todo.endTime !== null && todo.endTime < current) {
+    tags.push(TODO_SYSTEM_TAGS.expired);
+  }
+  if (todo.startTime !== null && todo.startTime > current) {
+    tags.push(TODO_SYSTEM_TAGS.notStarted);
+  }
+  return tags;
+}
+
+/**
+ * Combine the user-managed tags with the automatically derived system tags.
+ * User tags keep their order; any reserved tag that somehow reached the
+ * database is ignored because the system tags are authoritative.
+ */
+export function buildTodoTags(
+  userTags: readonly string[],
+  todo: Pick<Todo, 'completed' | 'startTime' | 'endTime' | 'repeatInterval'>,
+  now: Date = new Date(),
+): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of userTags) {
+    if (isReservedTag(tag) || seen.has(tag)) {
+      continue;
+    }
+    seen.add(tag);
+    tags.push(tag);
+  }
+  for (const tag of deriveSystemTags(todo, now)) {
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+
 export function isValidRepeatInterval(value: unknown): value is number {
   return (
     typeof value === 'number' &&
@@ -202,6 +285,10 @@ function validateTags(value: unknown, details: Record<string, string>): string[]
     }
     if (characterCount(tag) > TODO_TAG_MAX_LENGTH) {
       details.tags = `标签最多 ${TODO_TAG_MAX_LENGTH} 个字符`;
+      return undefined;
+    }
+    if (isReservedTag(tag)) {
+      details.tags = `标签「${tag}」是系统保留标签，不能由用户修改`;
       return undefined;
     }
     if (!seen.has(tag)) {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Todo } from '../src/domain/todo.js';
+import { parseTagExpression } from '../src/domain/tag-filter.js';
 import {
-  countTodos,
   formatTodoSchedule,
   filterTodos,
   truncateToWidth,
@@ -23,23 +23,29 @@ function todo(id: number, completed: boolean): Todo {
   };
 }
 
-test('filterTodos and countTodos agree for all, active, and completed', () => {
-  const todos = [todo(1, false), todo(2, true), todo(3, false)];
+test('filterTodos filters by tag and boolean tag expressions', () => {
+  const todos = [
+    { ...todo(1, false), tags: ['工作', '未完成的'] },
+    { ...todo(2, true), tags: ['完成的'] },
+    { ...todo(3, false), tags: ['工作', '未完成的'] },
+  ];
 
   assert.deepEqual(
-    filterTodos(todos, 'all').map((item) => item.id),
+    filterTodos(todos).map((item) => item.id),
     [1, 2, 3],
   );
   assert.deepEqual(
-    filterTodos(todos, 'active').map((item) => item.id),
+    filterTodos(todos, '完成的').map((item) => item.id),
+    [2],
+  );
+  assert.deepEqual(
+    filterTodos(todos, '工作').map((item) => item.id),
     [1, 3],
   );
   assert.deepEqual(
-    filterTodos(todos, 'completed').map((item) => item.id),
-    [2],
+    filterTodos(todos, null, parseTagExpression('NOT 完成的')).map((item) => item.id),
+    [1, 3],
   );
-  assert.deepEqual(countTodos(todos), { all: 3, active: 2, completed: 1 });
-  assert.deepEqual(countTodos([]), { all: 0, active: 0, completed: 0 });
 });
 
 test('truncateToWidth accounts for wide characters and collapses whitespace', () => {

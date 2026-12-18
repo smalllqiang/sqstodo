@@ -1,25 +1,13 @@
 import stringWidth from 'string-width';
-import type { Todo, TodoFilter } from '../domain/todo.js';
+import type { Todo } from '../domain/todo.js';
 import { matchesTagExpression, type TagExpression } from '../domain/tag-filter.js';
-
-export const FILTER_LABELS: Record<TodoFilter, string> = {
-  all: '全部',
-  active: '待办',
-  completed: '已完成',
-};
 
 export function filterTodos(
   todos: Todo[],
-  filter: TodoFilter,
   tag: string | null = null,
   tagExpression: TagExpression | null = null,
 ): Todo[] {
   let filtered = todos;
-  if (filter === 'active') {
-    filtered = filtered.filter((todo) => !todo.completed);
-  } else if (filter === 'completed') {
-    filtered = filtered.filter((todo) => todo.completed);
-  }
   if (tag !== null) {
     filtered = filtered.filter((todo) => todo.tags.includes(tag));
   }
@@ -37,20 +25,6 @@ export function collectTags(todos: Todo[]): string[] {
     }
   }
   return [...tags].sort((left, right) => left.localeCompare(right));
-}
-
-export function countTodos(todos: Todo[]): Record<TodoFilter, number> {
-  let completed = 0;
-  for (const todo of todos) {
-    if (todo.completed) {
-      completed++;
-    }
-  }
-  return {
-    all: todos.length,
-    active: todos.length - completed,
-    completed,
-  };
 }
 
 export function truncateToWidth(text: string, maxWidth: number): string {
