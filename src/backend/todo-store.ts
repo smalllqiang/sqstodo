@@ -1,6 +1,4 @@
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Pool, type PoolClient } from 'pg';
 import type {
   CreateTodoInput,
   Todo,
@@ -21,22 +19,22 @@ import {
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS todos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    id BIGSERIAL PRIMARY KEY,
+    title TEXT NOT NULL CHECK (btrim(title) <> ''),
     description TEXT NOT NULL DEFAULT '',
-    completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+    completed BOOLEAN NOT NULL DEFAULT FALSE,
     start_time TEXT,
     end_time TEXT,
     repeat_interval INTEGER,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
   );
 
   CREATE INDEX IF NOT EXISTS idx_todos_completed ON todos (completed);
 
   CREATE TABLE IF NOT EXISTS todo_tags (
-    todo_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
-    tag TEXT NOT NULL CHECK (length(trim(tag)) > 0),
+    todo_id BIGINT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+    tag TEXT NOT NULL CHECK (btrim(tag) <> ''),
     position INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (todo_id, tag)
   );
@@ -46,8 +44,8 @@ const SCHEMA = `
 
 const LIST_QUERIES: Record<TodoFilter, string> = {
   all: 'SELECT * FROM todos ORDER BY created_at DESC, id DESC',
-  active: 'SELECT * FROM todos WHERE completed = 0 ORDER BY created_at DESC, id DESC',
-  completed: 'SELECT * FROM todos WHERE completed = 1 ORDER BY created_at DESC, id DESC',
+  active: 'SELECT * FROM todos WHERE completed = FALSE ORDER BY created_at DESC, id DESC',
+  completed: 'SELECT * FROM todos WHERE completed = TRUE ORDER BY created_at DESC, id DESC',
 };
 
 const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
@@ -58,8 +56,16 @@ const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
 
 type SqlRow = Record<string, unknown>;
 
+function isCompletedValue(value: unknown): boolean {
+  return value === true || value === 't' || value === 'true' || value === 1 || value === '1';
+}
+
+function toIsoString(value: unknown): string {
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
 function rowToTodo(row: SqlRow, userTags: readonly string[], now: Date): Todo {
-  const completed = Number(row.completed) === 1;
+  const completed = isCompletedValue(row.completed);
   const startTime =
     row.start_time === null || row.start_time === undefined ? null : String(row.start_time);
   const endTime =
@@ -77,8 +83,8 @@ function rowToTodo(row: SqlRow, userTags: readonly string[], now: Date): Todo {
     endTime,
     repeatInterval,
     tags: buildTodoTags(userTags, { completed, startTime, endTime, repeatInterval }, now),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
   };
 }
 
@@ -135,33 +141,59 @@ function compareStrings(left: string, right: string): number {
 }
 
 export interface TodoStoreOptions {
+  /** PostgreSQL connection string; required unless `pool` is provided. */
+  connectionString?: string;
+  /** Borrowed pool, mainly for tests. A borrowed pool is not ended by `close()`. */
+  pool?: Pool;
   /** Clock used to derive time-based system tags; mainly useful for tests. */
   now?: () => Date;
 }
 
 export class TodoStore {
-  private readonly db: DatabaseSync;
+  private readonly pool: Pool;
+  private readonly ownsPool: boolean;
   private readonly now: () => Date;
   private closed = false;
 
-  constructor(dbPath = 'data/todos.db', options: TodoStoreOptions = {}) {
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(resolve(dbPath)), { recursive: true });
-    }
-
-    this.now = options.now ?? (() => new Date());
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    if (dbPath !== ':memory:') {
-      this.db.exec('PRAGMA journal_mode = WAL;');
-    }
-    this.db.exec(SCHEMA);
-    this.migrateColumns();
-    this.removeReservedStoredTags();
+  private constructor(pool: Pool, ownsPool: boolean, now: () => Date) {
+    this.pool = pool;
+    this.ownsPool = ownsPool;
+    this.now = now;
   }
 
-  create(input: CreateTodoInput): Todo {
+  /**
+   * Connect to PostgreSQL and make sure the schema is ready. The connection
+   * must already point at the intended database (and schema, if needed).
+   */
+  static async open(options: TodoStoreOptions = {}): Promise<TodoStore> {
+    const now = options.now ?? (() => new Date());
+    const ownsPool = options.pool === undefined;
+    let pool = options.pool;
+
+    if (pool === undefined) {
+      const connectionString = options.connectionString?.trim();
+      if (connectionString === undefined || connectionString === '') {
+        throw new Error('打开 TodoStore 需要 PostgreSQL 连接串');
+      }
+      pool = new Pool({ connectionString });
+      pool.on('error', (error) => {
+        console.error('[sqstodo] PostgreSQL 连接池错误:', error);
+      });
+    }
+
+    const store = new TodoStore(pool, ownsPool, now);
+    try {
+      await store.migrate();
+    } catch (error) {
+      if (ownsPool) {
+        await store.endOwnedPool();
+      }
+      throw error;
+    }
+    return store;
+  }
+
+  async create(input: CreateTodoInput): Promise<Todo> {
     assertUserManagedTags(input.tags);
     const now = new Date().toISOString();
     const startTime = normalizeStoredTime(input.startTime, 'startTime', '开始时间');
@@ -171,42 +203,48 @@ export class TodoStore {
     if (recurrenceError !== null) {
       throw new ValidationError({ repeatInterval: recurrenceError });
     }
-    let id: number;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = this.db
-        .prepare(
-          `INSERT INTO todos
-             (title, description, completed, start_time, end_time, repeat_interval, created_at, updated_at)
-           VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
-        )
-        .run(input.title, input.description, startTime, endTime, repeatInterval, now, now);
-      id = Number(result.lastInsertRowid);
-      this.insertTags(id, input.tags ?? []);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
 
-    const todo = this.get(id);
+    const id = await this.withTransaction(async (client) => {
+      const result = await client.query(
+        `INSERT INTO todos
+           (title, description, completed, start_time, end_time, repeat_interval, created_at, updated_at)
+         VALUES ($1, $2, FALSE, $3, $4, $5, $6, $6)
+         RETURNING id`,
+        [input.title, input.description, startTime, endTime, repeatInterval, now],
+      );
+      const row = result.rows[0] as { id?: unknown } | undefined;
+      const insertedId = Number(row?.id);
+      if (!Number.isSafeInteger(insertedId) || insertedId <= 0) {
+        throw new Error('Todo 创建成功，但数据库没有返回有效的 id');
+      }
+      await this.insertTags(client, insertedId, input.tags ?? []);
+      return insertedId;
+    });
+
+    const todo = await this.get(id);
     if (todo === undefined) {
       throw new Error('Todo 创建成功，但无法重新读取');
     }
     return todo;
   }
 
-  get(id: number): Todo | undefined {
+  async get(id: number): Promise<Todo | undefined> {
     if (!isTodoId(id)) {
       return undefined;
     }
-    const row = this.db.prepare('SELECT * FROM todos WHERE id = ?').get(id);
-    return row === undefined ? undefined : rowToTodo(row, this.readTags(id), this.now());
+    const result = await this.pool.query('SELECT * FROM todos WHERE id = $1', [id]);
+    const row = result.rows[0] as SqlRow | undefined;
+    if (row === undefined) {
+      return undefined;
+    }
+    const userTags = await this.readTags(id);
+    return rowToTodo(row, userTags, this.now());
   }
 
-  list(filter: TodoFilter = 'all', tag?: string): Todo[] {
-    const rows = this.db.prepare(LIST_QUERIES[filter]).all();
-    const tagsByTodoId = this.readAllTags();
+  async list(filter: TodoFilter = 'all', tag?: string): Promise<Todo[]> {
+    const result = await this.pool.query(LIST_QUERIES[filter]);
+    const rows = result.rows as SqlRow[];
+    const tagsByTodoId = await this.readAllTags();
     const now = this.now();
     const todos = rows.map((row) =>
       rowToTodo(row, tagsByTodoId.get(Number(row.id)) ?? [], now),
@@ -217,9 +255,10 @@ export class TodoStore {
     return todos.filter((todo) => todo.tags.includes(tag));
   }
 
-  listTags(): TodoTagCount[] {
-    const rows = this.db.prepare('SELECT * FROM todos').all();
-    const tagsByTodoId = this.readAllTags();
+  async listTags(): Promise<TodoTagCount[]> {
+    const result = await this.pool.query('SELECT * FROM todos');
+    const rows = result.rows as SqlRow[];
+    const tagsByTodoId = await this.readAllTags();
     const now = this.now();
     const counts = new Map<string, number>();
     for (const row of rows) {
@@ -233,27 +272,29 @@ export class TodoStore {
       .sort((left, right) => right.count - left.count || compareStrings(left.tag, right.tag));
   }
 
-  update(id: number, input: UpdateTodoInput): Todo | undefined {
+  async update(id: number, input: UpdateTodoInput): Promise<Todo | undefined> {
     if (!isTodoId(id)) {
       return undefined;
     }
     assertUserManagedTags(input.tags);
 
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      // BEGIN IMMEDIATE holds the write lock for the whole read-modify-write,
-      // so applying the recurrence shift is safe across processes.
-      const currentRow = this.db.prepare('SELECT * FROM todos WHERE id = ?').get(id);
+    const updated = await this.withTransaction(async (client) => {
+      // Locking the row makes the read-modify-write (including the recurrence
+      // shift) safe when multiple processes or requests update the same todo.
+      const currentResult = await client.query(
+        'SELECT * FROM todos WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      const currentRow = currentResult.rows[0] as SqlRow | undefined;
       if (currentRow === undefined) {
-        this.db.exec('ROLLBACK');
-        return undefined;
+        return false;
       }
 
       const title = input.title !== undefined ? input.title : String(currentRow.title);
       const description =
         input.description !== undefined ? input.description : String(currentRow.description);
       let completed =
-        input.completed !== undefined ? input.completed : Number(currentRow.completed) === 1;
+        input.completed !== undefined ? input.completed : isCompletedValue(currentRow.completed);
       let startTime =
         input.startTime !== undefined
           ? normalizeStoredTime(input.startTime, 'startTime', '开始时间')
@@ -288,72 +329,106 @@ export class TodoStore {
         completed = false;
       }
 
-      const result = this.db
-        .prepare(
-          `UPDATE todos
-           SET title = ?, description = ?, completed = ?, start_time = ?, end_time = ?,
-               repeat_interval = ?, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
+      const result = await client.query(
+        `UPDATE todos
+         SET title = $1, description = $2, completed = $3, start_time = $4, end_time = $5,
+             repeat_interval = $6, updated_at = $7
+         WHERE id = $8`,
+        [
           title,
           description,
-          completed ? 1 : 0,
+          completed,
           startTime,
           endTime,
           repeatInterval,
           new Date().toISOString(),
           id,
-        );
-      if (Number(result.changes) === 0) {
-        this.db.exec('ROLLBACK');
-        return undefined;
+        ],
+      );
+      if ((result.rowCount ?? 0) === 0) {
+        return false;
       }
       if (input.tags !== undefined) {
-        this.replaceTags(id, input.tags);
+        await this.replaceTags(client, id, input.tags);
       }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+      return true;
+    });
 
+    if (!updated) {
+      return undefined;
+    }
     return this.get(id);
   }
 
-  delete(id: number): boolean {
+  async delete(id: number): Promise<boolean> {
     if (!isTodoId(id)) {
       return false;
     }
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = this.db.prepare('DELETE FROM todos WHERE id = ?').run(id);
-      if (Number(result.changes) === 0) {
-        this.db.exec('ROLLBACK');
+    return this.withTransaction(async (client) => {
+      const result = await client.query('DELETE FROM todos WHERE id = $1 RETURNING id', [id]);
+      if ((result.rowCount ?? 0) === 0) {
         return false;
       }
-      this.db.prepare('DELETE FROM todo_tags WHERE todo_id = ?').run(id);
-      this.db.exec('COMMIT');
+      // The schema uses ON DELETE CASCADE; deleting explicitly also keeps older
+      // tables without the constraint consistent.
+      await client.query('DELETE FROM todo_tags WHERE todo_id = $1', [id]);
       return true;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
+    });
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    if (this.ownsPool) {
+      await this.pool.end();
     }
   }
 
-  private readTags(todoId: number): string[] {
-    const rows = this.db
-      .prepare('SELECT tag FROM todo_tags WHERE todo_id = ? ORDER BY position ASC')
-      .all(todoId);
-    return rows.map((row) => String(row.tag)).filter((tag) => !isReservedTag(tag));
+  private async endOwnedPool(): Promise<void> {
+    try {
+      await this.pool.end();
+    } catch {
+      // The connection itself may already be broken.
+    }
   }
 
-  private readAllTags(): Map<number, string[]> {
-    const rows = this.db
-      .prepare('SELECT todo_id, tag FROM todo_tags ORDER BY todo_id ASC, position ASC')
-      .all();
+  private async withTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Ignore rollback failures; the original error is more useful.
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async readTags(todoId: number): Promise<string[]> {
+    const result = await this.pool.query(
+      'SELECT tag FROM todo_tags WHERE todo_id = $1 ORDER BY position ASC',
+      [todoId],
+    );
+    return (result.rows as SqlRow[])
+      .map((row) => String(row.tag))
+      .filter((tag) => !isReservedTag(tag));
+  }
+
+  private async readAllTags(): Promise<Map<number, string[]>> {
+    const result = await this.pool.query(
+      'SELECT todo_id, tag FROM todo_tags ORDER BY todo_id ASC, position ASC',
+    );
     const tagsByTodoId = new Map<number, string[]>();
-    for (const row of rows) {
+    for (const row of result.rows as SqlRow[]) {
       const todoId = Number(row.todo_id);
       const list = tagsByTodoId.get(todoId);
       if (list === undefined) {
@@ -365,10 +440,11 @@ export class TodoStore {
     return tagsByTodoId;
   }
 
-  private insertTags(todoId: number, tags: readonly string[]): void {
-    const statement = this.db.prepare(
-      'INSERT INTO todo_tags (todo_id, tag, position) VALUES (?, ?, ?)',
-    );
+  private async insertTags(
+    client: PoolClient,
+    todoId: number,
+    tags: readonly string[],
+  ): Promise<void> {
     let position = 0;
     const seen = new Set<string>();
     for (const tag of tags) {
@@ -376,41 +452,49 @@ export class TodoStore {
         continue;
       }
       seen.add(tag);
-      statement.run(todoId, tag, position);
+      await client.query(
+        'INSERT INTO todo_tags (todo_id, tag, position) VALUES ($1, $2, $3)',
+        [todoId, tag, position],
+      );
       position++;
     }
   }
 
-  private replaceTags(todoId: number, tags: readonly string[]): void {
-    this.db.prepare('DELETE FROM todo_tags WHERE todo_id = ?').run(todoId);
-    this.insertTags(todoId, tags);
+  private async replaceTags(
+    client: PoolClient,
+    todoId: number,
+    tags: readonly string[],
+  ): Promise<void> {
+    await client.query('DELETE FROM todo_tags WHERE todo_id = $1', [todoId]);
+    await this.insertTags(client, todoId, tags);
   }
 
-  private migrateColumns(): void {
-    const rows = this.db.prepare('PRAGMA table_info(todos)').all();
-    const existing = new Set(rows.map((row) => String(row.name)));
-    for (const [name, definition] of TODO_COLUMN_MIGRATIONS) {
-      if (!existing.has(name)) {
-        this.db.exec(`ALTER TABLE todos ADD COLUMN ${name} ${definition}`);
+  private async migrate(): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Serialize schema changes for the same schema. Concurrent test schemas
+      // get their own lock, so they do not block each other.
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext('sqstodo_schema:' || current_schema()))",
+      );
+      await client.query(SCHEMA);
+      for (const [name, definition] of TODO_COLUMN_MIGRATIONS) {
+        await client.query(`ALTER TABLE todos ADD COLUMN IF NOT EXISTS ${name} ${definition}`);
       }
+      await client.query('DELETE FROM todo_tags WHERE tag = ANY($1::text[])', [
+        [...TODO_RESERVED_TAGS],
+      ]);
+      await client.query('COMMIT');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Ignore rollback failures; the original error is more useful.
+      }
+      throw error;
+    } finally {
+      client.release();
     }
-  }
-
-  private removeReservedStoredTags(): void {
-    if (TODO_RESERVED_TAGS.length === 0) {
-      return;
-    }
-    const placeholders = TODO_RESERVED_TAGS.map(() => '?').join(', ');
-    this.db
-      .prepare(`DELETE FROM todo_tags WHERE tag IN (${placeholders})`)
-      .run(...TODO_RESERVED_TAGS);
-  }
-
-  close(): void {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    this.db.close();
   }
 }

@@ -1,11 +1,12 @@
 import type { Server } from 'node:http';
+import { DEFAULT_DATABASE_URL } from '../config.js';
 import { createTodoServer } from './http-server.js';
 import { TodoStore } from './todo-store.js';
 
 export interface StartTodoServerOptions {
   host?: string;
   port?: number;
-  dbPath?: string;
+  databaseUrl?: string;
   onError?: (error: unknown) => void;
 }
 
@@ -33,9 +34,9 @@ export async function startTodoServer(
 ): Promise<StartedTodoServer> {
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 3000;
-  const dbPath = options.dbPath ?? 'data/todos.db';
+  const databaseUrl = options.databaseUrl ?? DEFAULT_DATABASE_URL;
 
-  const store = new TodoStore(dbPath);
+  const store = await TodoStore.open({ connectionString: databaseUrl });
   const server = createTodoServer(
     store,
     options.onError === undefined ? {} : { onError: options.onError },
@@ -59,7 +60,7 @@ export async function startTodoServer(
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    store.close();
+    await store.close();
     throw error;
   }
 
@@ -68,7 +69,7 @@ export async function startTodoServer(
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    store.close();
+    await store.close();
     throw new Error('无法确定后端监听地址');
   }
 
@@ -103,7 +104,7 @@ export async function startTodoServer(
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
-          store.close();
+          await store.close();
           throw error;
         }
       } finally {
@@ -111,7 +112,7 @@ export async function startTodoServer(
           clearTimeout(forceTimer);
         }
       }
-      store.close();
+      await store.close();
     },
   };
 }

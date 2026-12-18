@@ -9,6 +9,7 @@ import {
   TODO_TITLE_MAX_LENGTH,
   type Todo,
 } from '../src/domain/todo.js';
+import { createTestDatabase, type TestDatabase } from './helpers/test-database.js';
 
 interface ApiErrorBody {
   error: {
@@ -19,15 +20,17 @@ interface ApiErrorBody {
 }
 
 let started: StartedTodoServer | undefined;
+let testDatabase: TestDatabase | undefined;
 let baseUrl = '';
 let serverErrors: unknown[] = [];
 
 beforeEach(async () => {
   serverErrors = [];
+  testDatabase = await createTestDatabase();
   started = await startTodoServer({
     host: '127.0.0.1',
     port: 0,
-    dbPath: ':memory:',
+    databaseUrl: testDatabase.url,
     onError: (error) => {
       serverErrors.push(error);
     },
@@ -38,6 +41,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await started?.close();
   started = undefined;
+  await testDatabase?.drop();
+  testDatabase = undefined;
   assert.deepEqual(serverErrors, []);
 });
 

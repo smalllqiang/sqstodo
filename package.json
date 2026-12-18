@@ -2,7 +2,7 @@
   "name": "sqstodo",
   "version": "0.1.0",
   "private": true,
-  "description": "TypeScript SQLite TODO backend with a simple Ink TUI",
+  "description": "TypeScript PostgreSQL TODO backend with a simple Ink TUI",
   "type": "module",
   "bin": {
     "sqstodo": "./dist/cli.js"
@@ -12,6 +12,8 @@
     "start": "tsx src/cli.ts",
     "server": "tsx src/cli.ts server",
     "tui": "tsx src/cli.ts tui",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
     "build": "tsc -p tsconfig.build.json",
     "start:prod": "node dist/cli.js",
     "server:prod": "node dist/cli.js server",
@@ -23,11 +25,13 @@
   },
   "dependencies": {
     "ink": "^8.0.0",
+    "pg": "^8.23.1",
     "react": "^19.3.0",
     "string-width": "^8.3.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "ink-testing-library": "^4.0.0",
     "tsx": "^4.23.16",

@@ -1,6 +1,6 @@
 # SQS TODO
 
-一个使用 **TypeScript** 编写的命令行 Todo 工具：后端提供基于 **SQLite** 的 Todo CRUD HTTP API，前端是一个用 **Ink（React）** 实现的简易终端界面（TUI）。
+一个使用 **TypeScript** 编写的命令行 Todo 工具：后端提供基于 **PostgreSQL** 的 Todo CRUD HTTP API，前端是一个用 **Ink（React）** 实现的简易终端界面（TUI）。
 
 TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一条命令同时启动后端和 TUI，也可以把后端和 TUI 分在两个终端运行。
 
@@ -10,7 +10,7 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - 标签（tags）：可为 Todo 添加多个标签，支持按标签循环筛选、布尔表达式筛选和标签统计
 - 系统保留标签：`完成的`、`未完成的`、`循环的`、`过期的`、`未开始的` 由系统自动维护，用户不能手动修改，但和普通标签一样参与筛选与统计
 - 时间计划：可选设置开始时间、结束时间和循环间隔；带循环间隔的 Todo 完成后自动顺延到下一次
-- SQLite 持久化，默认数据库文件为 `data/todos.db`
+- PostgreSQL 持久化，默认连接 docker compose 启动的 PostgreSQL 容器
 - TUI 中支持新增、编辑、切换完成状态、设置时间计划、删除（带确认）、标签筛选（单标签与布尔表达式）、刷新；完成状态通过 `完成的` / `未完成的` 标签体现，不再作为主要筛选页签
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - 后端参数校验和统一的 JSON 错误格式
@@ -18,7 +18,8 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 
 ## 技术栈
 
-- Node.js >= 22.13（使用已无需实验性标志的内置 `node:sqlite`，无需编译原生 SQLite 模块；Node 24 下不会输出 `ExperimentalWarning`）
+- Node.js >= 22.13
+- PostgreSQL 17（通过 `pg` 驱动访问，无 ORM）
 - TypeScript 5.9，ESM
 - Node.js 内置 `node:http`，无 Web 框架
 - Ink 8 + React 19（文本输入框为项目内自实现的 `LineInput`）
@@ -28,16 +29,36 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 
 ```bash
 npm install
+npm run db:up
 npm start
 ```
 
 `npm start` 会：
 
 1. 在 `127.0.0.1:3000` 启动内嵌 HTTP 后端；
-2. 使用 `data/todos.db` 作为 SQLite 数据库；
+2. 连接默认 PostgreSQL 连接串 `postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo`；
 3. 打开 TUI。按 `q` 退出后，内嵌后端也会一起关闭。
 
 `npm start` 需要交互式终端；在 CI 或其他无 TTY 环境中，请使用 `npm run server` 只启动后端。
+
+### PostgreSQL 容器
+
+项目根目录的 `docker-compose.yml` 会启动一个 PostgreSQL 17 容器：
+
+```bash
+npm run db:up      # docker compose up -d --wait
+docker compose ps # 查看到 sqstodo-postgres 为 healthy
+npm run db:down    # 停止并移除容器（保留数据卷）
+docker compose down -v  # 同时删除数据卷
+```
+
+- 容器名：`sqstodo-postgres`
+- 用户 / 密码 / 数据库：`sqstodo` / `sqstodo` / `sqstodo`
+- 宿主机端口：`55432`（映射到容器内 `5432`，避免占用本机 5432）
+
+需要进入容器检查数据时使用 `docker exec -it sqstodo-postgres psql -U sqstodo -d sqstodo`，无需使用宿主机上的 `psql`。后端和测试都通过 TCP 连接这个容器。
+
+如果使用其他 PostgreSQL，请通过 `TODO_DATABASE_URL` 指定连接串。旧版 SQLite 文件（`data/todos.db`）不会自动迁移，本版本起后端只使用 PostgreSQL。
 
 ### 分开运行后端和 TUI
 
@@ -141,7 +162,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 - 输入框会忽略 `Ctrl+A`、`Ctrl+E`、`Ctrl+U` 等 Ctrl 组合键，不会把其中的字母插入文本。
 - 首次加载失败时，界面会显示“列表加载失败，按 r 重试”，在成功加载列表前不会执行新增、编辑、删除或切换完成状态，避免用空列表覆盖服务端已有数据。
 - TUI 的 HTTP 请求有 10 秒超时；超时或失败后可按 `r` 重试。
-- 使用 `q` 或终端 `Ctrl+C` 退出时，退出码为 `0`；收到外部 `SIGINT` / `SIGTERM` 时会先恢复终端，再关闭后端和 SQLite，退出码分别为 `130` / `143`。
+- 使用 `q` 或终端 `Ctrl+C` 退出时，退出码为 `0`；收到外部 `SIGINT` / `SIGTERM` 时会先恢复终端，再关闭后端和 PostgreSQL 连接池，退出码分别为 `130` / `143`。
 
 ## 环境变量
 
@@ -149,8 +170,10 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | --- | --- | --- |
 | `TODO_HOST` | `127.0.0.1` | 后端监听地址 |
 | `TODO_PORT` | `3000` | 后端监听端口 |
-| `TODO_DB_PATH` | `data/todos.db` | SQLite 数据库文件路径 |
+| `TODO_DATABASE_URL` | `postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo` | PostgreSQL 连接串，支持 `postgres://` 和 `postgresql://` |
 | `TODO_API_URL` | `http://127.0.0.1:3000` | 仅 `tui` 命令使用，指定要连接的后端地址；可以带路径前缀，但不能带查询参数或 `#` 片段 |
+
+测试使用 `TODO_TEST_DATABASE_URL` 覆盖测试数据库连接串；未设置时使用上述默认连接串，每个测试会创建并清理独立的 schema。
 
 默认只监听本机回环地址。项目目前没有鉴权和权限控制，如果改成监听 `0.0.0.0` 或对外暴露端口，请自行放在可信网络或带鉴权的反向代理之后。
 
@@ -315,24 +338,24 @@ curl -s -X DELETE http://127.0.0.1:3000/api/todos/1
 
 ## 数据存储
 
-SQLite 表结构：
+PostgreSQL 表结构：
 
 ```sql
 CREATE TABLE IF NOT EXISTS todos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+  id BIGSERIAL PRIMARY KEY,
+  title TEXT NOT NULL CHECK (btrim(title) <> ''),
   description TEXT NOT NULL DEFAULT '',
-  completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+  completed BOOLEAN NOT NULL DEFAULT FALSE,
   start_time TEXT,
   end_time TEXT,
   repeat_interval INTEGER,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS todo_tags (
-  todo_id INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
-  tag TEXT NOT NULL CHECK (length(trim(tag)) > 0),
+  todo_id BIGINT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL CHECK (btrim(tag) <> ''),
   position INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (todo_id, tag)
 );
@@ -340,7 +363,9 @@ CREATE TABLE IF NOT EXISTS todo_tags (
 CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 ```
 
-用户标签单独存放在 `todo_tags` 表中，`position` 保留用户标签顺序。系统保留标签不写入数据库，而是在读取 Todo、统计标签或按标签筛选时根据完成状态、循环间隔和当前时间实时计算，因此过期 / 未开始 / 完成状态会随时间或状态变化自动添加或移除。旧数据库在启动时会自动创建该表，并为 `todos` 表补充 `start_time`、`end_time`、`repeat_interval` 列；已有 Todo 的标签为空数组，新增时间字段为 `NULL`。如果旧版数据库里已经存有系统保留标签，启动时会被清理，改由系统自动维护。数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
+用户标签单独存放在 `todo_tags` 表中，`position` 保留用户标签顺序。系统保留标签不写入数据库，而是在读取 Todo、统计标签或按标签筛选时根据完成状态、循环间隔和当前时间实时计算，因此过期 / 未开始 / 完成状态会随时间或状态变化自动添加或移除。后端启动时会自动创建缺失的表，并为旧表补充 `start_time`、`end_time`、`repeat_interval` 列（使用 `IF NOT EXISTS`），同时清理历史数据中误存的系统保留标签；同一 schema 的并发启动通过 PostgreSQL advisory lock 串行化迁移。写入操作（包括循环顺延的读-改-写）使用事务，更新时对目标行加 `FOR UPDATE` 锁以避免并发覆盖。
+
+默认连接 docker compose 中的 PostgreSQL 容器，数据保存在 compose 的命名卷中；停止容器不会丢失数据，`docker compose down -v` 会清空数据。
 
 ## 项目结构
 
@@ -353,7 +378,7 @@ src/
     todo.ts               Todo 类型、校验、系统保留标签、时间格式与循环顺延计算
     tag-filter.ts         标签布尔表达式解析与求值
   backend/
-    todo-store.ts         node:sqlite 数据访问层
+    todo-store.ts         pg（PostgreSQL）数据访问层
     http-server.ts        HTTP 路由、请求解析、错误响应
     start.ts              后端启动与优雅关闭
   tui/
@@ -366,14 +391,18 @@ src/
     api-client.ts         TUI 使用的 HTTP 客户端
     format.ts             文本截断和列表辅助函数
 test/
+  helpers/
+    test-database.ts      为每个测试创建并清理独立的 PostgreSQL schema
   config.test.ts          环境变量解析测试
   http-api.test.ts        HTTP API 集成测试
   shutdown.test.ts        信号处理和退出码测试
-  todo-store.test.ts      SQLite 存储测试
+  todo-store.test.ts      PostgreSQL 存储测试
   tui-app.test.tsx        TUI 按键和交互测试
   tui-api-client.test.ts  TUI API 客户端测试
   tui-format.test.ts      TUI 文本截断和筛选辅助测试
 ```
+
+根目录的 `docker-compose.yml` 提供测试和本地运行用的 PostgreSQL 容器。
 
 ## 开发脚本
 
@@ -382,7 +411,9 @@ test/
 | `npm start` / `npm run dev` | 使用 `tsx` 启动后端 + TUI |
 | `npm run server` | 使用 `tsx` 只启动后端 |
 | `npm run tui` | 使用 `tsx` 只启动 TUI |
-| `npm test` | 运行测试 |
+| `npm run db:up` | 启动 PostgreSQL 容器并等待健康检查通过 |
+| `npm run db:down` | 停止并移除 PostgreSQL 容器（保留数据卷） |
+| `npm test` | 运行测试（需要先执行 `npm run db:up`） |
 | `npm run typecheck` | TypeScript 类型检查（含测试） |
 | `npm run build` | 编译到 `dist/` |
 | `npm run start:prod` | 运行编译后的后端 + TUI（先执行 `npm run build`） |

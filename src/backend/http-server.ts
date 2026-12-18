@@ -211,14 +211,14 @@ async function handleRequest(
     if (method === 'GET') {
       const filter = parseTodoFilter(url.searchParams.get('status'));
       const tag = parseTodoTag(url.searchParams.get('tag'));
-      sendJson(response, 200, { todos: store.list(filter, tag) });
+      sendJson(response, 200, { todos: await store.list(filter, tag) });
       return;
     }
 
     if (method === 'POST') {
       const body = await readJsonBody(request);
       const input = validateCreateInput(body);
-      const todo = store.create(input);
+      const todo = await store.create(input);
       sendJson(response, 201, todo, { Location: `/api/todos/${todo.id}` });
       return;
     }
@@ -232,7 +232,7 @@ async function handleRequest(
       sendMethodNotAllowed(request, response, ['GET']);
       return;
     }
-    sendJson(response, 200, { tags: store.listTags() });
+    sendJson(response, 200, { tags: await store.listTags() });
     return;
   }
 
@@ -241,7 +241,7 @@ async function handleRequest(
     const id = parseTodoId(todoMatch[1] ?? '');
 
     if (method === 'GET') {
-      const todo = store.get(id);
+      const todo = await store.get(id);
       if (todo === undefined) {
         throw notFound();
       }
@@ -252,7 +252,7 @@ async function handleRequest(
     if (method === 'PATCH') {
       const body = await readJsonBody(request);
       const input = validateUpdateInput(body);
-      const todo = store.update(id, input);
+      const todo = await store.update(id, input);
       if (todo === undefined) {
         throw notFound();
       }
@@ -261,7 +261,7 @@ async function handleRequest(
     }
 
     if (method === 'DELETE') {
-      if (!store.delete(id)) {
+      if (!(await store.delete(id))) {
         throw notFound();
       }
       response.writeHead(204, { 'Cache-Control': 'no-store' });

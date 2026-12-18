@@ -1,12 +1,12 @@
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 3000;
-export const DEFAULT_DB_PATH = 'data/todos.db';
+export const DEFAULT_DATABASE_URL = 'postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo';
 export const DEFAULT_API_URL = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
 
 export interface ServerConfig {
   host: string;
   port: number;
-  dbPath: string;
+  databaseUrl: string;
 }
 
 export class ConfigError extends Error {
@@ -16,9 +16,46 @@ export class ConfigError extends Error {
   }
 }
 
+function validateDatabaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ConfigError(
+      `TODO_DATABASE_URL 必须是合法的 PostgreSQL 连接串，例如 ${DEFAULT_DATABASE_URL}`,
+    );
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new ConfigError(
+      `TODO_DATABASE_URL 只支持 postgres:// 或 postgresql://，例如 ${DEFAULT_DATABASE_URL}`,
+    );
+  }
+  if (parsed.hostname === '') {
+    throw new ConfigError(
+      `TODO_DATABASE_URL 必须包含数据库主机，例如 ${DEFAULT_DATABASE_URL}`,
+    );
+  }
+  return rawUrl;
+}
+
+/** Hide the password before printing a connection string to logs. */
+export function redactDatabaseUrl(databaseUrl: string): string {
+  try {
+    const parsed = new URL(databaseUrl);
+    if (parsed.password !== '') {
+      parsed.password = '***';
+    }
+    return parsed.toString();
+  } catch {
+    return databaseUrl;
+  }
+}
+
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const host = env.TODO_HOST?.trim() || DEFAULT_HOST;
-  const dbPath = env.TODO_DB_PATH?.trim() || DEFAULT_DB_PATH;
+  const databaseUrl = validateDatabaseUrl(
+    env.TODO_DATABASE_URL?.trim() || DEFAULT_DATABASE_URL,
+  );
 
   const rawPort = env.TODO_PORT?.trim();
   let port = DEFAULT_PORT;
@@ -32,7 +69,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     }
   }
 
-  return { host, port, dbPath };
+  return { host, port, databaseUrl };
 }
 
 export function readApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {

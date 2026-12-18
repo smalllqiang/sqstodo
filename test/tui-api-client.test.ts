@@ -6,8 +6,10 @@ import {
   ApiRequestError,
   TodoApiClient,
 } from '../src/tui/api-client.js';
+import { createTestDatabase, type TestDatabase } from './helpers/test-database.js';
 
 let started: StartedTodoServer | undefined;
+let testDatabase: TestDatabase | undefined;
 
 function server(): StartedTodoServer {
   if (started === undefined) {
@@ -17,16 +19,19 @@ function server(): StartedTodoServer {
 }
 
 beforeEach(async () => {
+  testDatabase = await createTestDatabase();
   started = await startTodoServer({
     host: '127.0.0.1',
     port: 0,
-    dbPath: ':memory:',
+    databaseUrl: testDatabase.url,
   });
 });
 
 afterEach(async () => {
   await started?.close();
   started = undefined;
+  await testDatabase?.drop();
+  testDatabase = undefined;
 });
 
 test('TodoApiClient creates, lists, updates and deletes todos through the HTTP API', async () => {
@@ -103,7 +108,7 @@ test('TodoApiClient reports a network error with status 0 when the backend is un
   const temporary = await startTodoServer({
     host: '127.0.0.1',
     port: 0,
-    dbPath: ':memory:',
+    databaseUrl: testDatabase!.url,
   });
   const unreachableBaseUrl = temporary.url;
   await temporary.close();

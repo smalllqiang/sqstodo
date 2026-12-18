@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { startTodoServer, type StartedTodoServer } from './backend/start.js';
-import { ConfigError, readApiBaseUrl, readServerConfig } from './config.js';
+import {
+  ConfigError,
+  readApiBaseUrl,
+  readServerConfig,
+  redactDatabaseUrl,
+} from './config.js';
 import { createShutdownController } from './shutdown.js';
 import { launchTui } from './tui/launch.js';
 
-const USAGE = `SQS TODO — TypeScript + SQLite 的命令行 Todo 工具
+const USAGE = `SQS TODO — TypeScript + PostgreSQL 的命令行 Todo 工具
 
 用法:
   sqstodo [start]    启动内置后端并打开 TUI（默认命令）
@@ -18,7 +22,7 @@ const USAGE = `SQS TODO — TypeScript + SQLite 的命令行 Todo 工具
 环境变量:
   TODO_HOST     后端监听地址，默认 127.0.0.1
   TODO_PORT     后端监听端口，默认 3000
-  TODO_DB_PATH  SQLite 数据库文件，默认 data/todos.db
+  TODO_DATABASE_URL  PostgreSQL 连接串，默认 postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo
   TODO_API_URL  tui 命令连接的后端地址，默认 http://127.0.0.1:3000
 `;
 
@@ -115,9 +119,7 @@ async function runServer(): Promise<number> {
   if (announced) {
     console.log('SQS TODO 后端已启动');
     console.log(`  地址: ${started.url}`);
-    console.log(
-      `  数据库: ${config.dbPath === ':memory:' ? ':memory:' : resolve(config.dbPath)}`,
-    );
+    console.log(`  数据库: ${redactDatabaseUrl(config.databaseUrl)}`);
     console.log('按 Ctrl+C 停止。');
   }
 
