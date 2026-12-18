@@ -13,6 +13,8 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - PostgreSQL 持久化，默认连接 docker compose 启动的 PostgreSQL 容器
 - TUI 中支持新增、编辑、切换完成状态、设置时间计划、删除（带确认）、标签筛选（单标签与布尔表达式）、刷新；完成状态通过 `完成的` / `未完成的` 标签体现，不再作为主要筛选页签
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
+- Bearer token 鉴权：除健康检查外的 API 都要求 `Authorization: Bearer <token>`
+- 健康检查：`/health` 用于进程存活检查，`/health/ready` 用于检查数据库连接
 - 后端参数校验和统一的 JSON 错误格式
 - 列表分页窗口：条目较多时自动滚动，并提示上方/下方剩余项数
 
@@ -30,16 +32,17 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 ```bash
 npm install
 npm run db:up
+export TODO_API_TOKEN="$(openssl rand -base64 32)"
 npm start
 ```
 
 `npm start` 会：
 
-1. 在 `127.0.0.1:3000` 启动内嵌 HTTP 后端；
+1. 在 `127.0.0.1:3000` 启动内嵌 HTTP 后端，并启用 Bearer token 鉴权；
 2. 连接默认 PostgreSQL 连接串 `postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo`；
-3. 打开 TUI。按 `q` 退出后，内嵌后端也会一起关闭。
+3. 使用同一个 token 打开 TUI。按 `q` 退出后，内嵌后端也会一起关闭。
 
-`npm start` 需要交互式终端；在 CI 或其他无 TTY 环境中，请使用 `npm run server` 只启动后端。
+`npm start` 需要交互式终端；在 CI 或其他无 TTY 环境中，请使用 `npm run server` 只启动后端。后端和 TUI 也可以改用 `TODO_API_TOKEN_FILE` 读取 token。
 
 ### PostgreSQL 容器
 
@@ -81,6 +84,8 @@ TODO_PORT=3001 npm run server
 # 另一个终端
 TODO_API_URL=http://127.0.0.1:3001 npm run tui
 ```
+
+两个终端必须使用同一个 token（`TODO_API_TOKEN`，或指向同一文件的 `TODO_API_TOKEN_FILE`）；否则 TUI 请求会返回 401。
 
 ## TUI 按键
 
@@ -171,21 +176,26 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | `TODO_HOST` | `127.0.0.1` | 后端监听地址 |
 | `TODO_PORT` | `3000` | 后端监听端口 |
 | `TODO_DATABASE_URL` | `postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo` | PostgreSQL 连接串，支持 `postgres://` 和 `postgresql://` |
+| `TODO_API_TOKEN` | 无（必填） | 服务端和 TUI 共用的 Bearer token，至少 32 个可见 ASCII 字符；与 `TODO_API_TOKEN_FILE` 二选一 |
+| `TODO_API_TOKEN_FILE` | 无 | 从文件读取 token，文件内容首尾空白会被去除；与 `TODO_API_TOKEN` 二选一 |
 | `TODO_API_URL` | `http://127.0.0.1:3000` | 仅 `tui` 命令使用，指定要连接的后端地址；可以带路径前缀，但不能带查询参数或 `#` 片段 |
 
 测试使用 `TODO_TEST_DATABASE_URL` 覆盖测试数据库连接串；未设置时使用上述默认连接串，每个测试会创建并清理独立的 schema。
 
-默认只监听本机回环地址。项目目前没有鉴权和权限控制，如果改成监听 `0.0.0.0` 或对外暴露端口，请自行放在可信网络或带鉴权的反向代理之后。
+后端和 TUI 缺少有效 token 时都会拒绝启动。默认只监听本机回环地址；仓库未包含 TLS 和反向代理配置，面向公网使用时需要在反向代理上终止 HTTPS。
 
 ## HTTP API
 
 所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。`createdAt` / `updatedAt` 是 UTC 的 ISO 8601 字符串；`startTime` / `endTime` 是不带时区的本地时间，格式为 `YYYY-MM-DDTHH:mm`（精确到分）。
 
+除 `/health` 和 `/health/ready` 外，所有 `/api/*` 接口都要求 `Authorization: Bearer <token>`。缺少或错误 token 返回 401 `UNAUTHORIZED`，响应带 `WWW-Authenticate: Bearer` 头。`/health` 只表示进程存活，不访问数据库；`/health/ready` 会检查数据库连接，数据库不可用时返回 503 `NOT_READY`。
+
 ### 接口一览
 
 | 方法与路径 | 说明 | 成功状态码 |
 | --- | --- | --- |
-| `GET /health` | 健康检查，返回 `{ "status": "ok" }` | 200 |
+| `GET /health` | 存活检查（不访问数据库），返回 `{ "status": "ok" }` | 200 |
+| `GET /health/ready` | 就绪检查（检查数据库连接），正常返回 `{ "status": "ready" }` | 200 |
 | `GET /api/todos` | 列出 Todo；可用 `?tag=标签` 筛选（含系统保留标签） | 200 |
 | `GET /api/todos?status=active` | 兼容旧接口的状态筛选，可选 `all\|active\|completed`；主要筛选方式已改为标签 | 200 |
 | `GET /api/tags` | 列出所有标签及其使用数量 | 200 |
@@ -303,37 +313,45 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | 400 | `VALIDATION_ERROR` | 字段缺失、类型错误、超长、未知字段、非法 `status`、提交系统保留标签 |
 | 400 | `INVALID_JSON` | 请求体为空或不是合法 JSON |
 | 400 | `INVALID_REQUEST` | 读取请求体失败 |
+| 401 | `UNAUTHORIZED` | 缺少或错误的 Bearer token |
 | 404 | `NOT_FOUND` | Todo 或路由不存在 |
 | 405 | `METHOD_NOT_ALLOWED` | 方法不支持，响应带 `Allow` 头 |
 | 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 1 MiB |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 写请求的 `Content-Type` 不是 `application/json` |
 | 500 | `INTERNAL_ERROR` | 未预期的服务端错误 |
+| 503 | `NOT_READY` | 就绪检查无法连接数据库 |
 
 ### curl 示例
 
+以下示例假设当前 shell 已设置 `TODO_API_TOKEN`：
+
 ```bash
+AUTH="Authorization: Bearer $TODO_API_TOKEN"
+
 # 健康检查
 curl -s http://127.0.0.1:3000/health
+curl -s http://127.0.0.1:3000/health/ready
 
 # 新增
 curl -s -X POST http://127.0.0.1:3000/api/todos \
+  -H "$AUTH" \
   -H 'Content-Type: application/json' \
   -d '{"title":"写周报","description":"总结本周进展","tags":["工作"]}'
 
 # 查看全部 / 按系统标签筛选未完成
-curl -s http://127.0.0.1:3000/api/todos
-curl -s 'http://127.0.0.1:3000/api/todos?tag=%E6%9C%AA%E5%AE%8C%E6%88%90%E7%9A%84'
+curl -s -H "$AUTH" http://127.0.0.1:3000/api/todos
+curl -s -H "$AUTH" 'http://127.0.0.1:3000/api/todos?tag=%E6%9C%AA%E5%AE%8C%E6%88%90%E7%9A%84'
 
 # 按标签筛选 / 查看所有标签
-curl -s 'http://127.0.0.1:3000/api/todos?tag=%E5%B7%A5%E4%BD%9C'
-curl -s http://127.0.0.1:3000/api/tags
+curl -s -H "$AUTH" 'http://127.0.0.1:3000/api/todos?tag=%E5%B7%A5%E4%BD%9C'
+curl -s -H "$AUTH" http://127.0.0.1:3000/api/tags
 
 # 获取、修改、删除（把 1 换成实际的 id）
-curl -s http://127.0.0.1:3000/api/todos/1
-curl -s -X PATCH http://127.0.0.1:3000/api/todos/1 \
+curl -s -H "$AUTH" http://127.0.0.1:3000/api/todos/1
+curl -s -X PATCH -H "$AUTH" http://127.0.0.1:3000/api/todos/1 \
   -H 'Content-Type: application/json' \
   -d '{"completed":true}'
-curl -s -X DELETE http://127.0.0.1:3000/api/todos/1
+curl -s -X DELETE -H "$AUTH" http://127.0.0.1:3000/api/todos/1
 ```
 
 ## 数据存储
@@ -373,6 +391,7 @@ CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 src/
   cli.ts                  命令行入口：start / server / tui
   config.ts               环境变量解析
+  auth.ts                 API token 校验与 Bearer 请求判断
   shutdown.ts             SIGINT/SIGTERM 处理与退出码
   domain/
     todo.ts               Todo 类型、校验、系统保留标签、时间格式与循环顺延计算
@@ -419,13 +438,12 @@ test/
 | `npm run start:prod` | 运行编译后的后端 + TUI（先执行 `npm run build`） |
 | `npm run server:prod` | 运行编译后的后端（先执行 `npm run build`） |
 
-## 当前限制与后续方向
+## 当前限制
 
 这是先完成后端 CRUD 和简易 TUI 的第一阶段版本，目前：
 
-- 单用户、无鉴权、无多设备同步；
+- 单用户、单 token，token 拥有全部权限，没有用户账户和权限隔离；
 - TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间是不带时区的本地时间，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
+- 后端只提供 HTTP，仓库不包含 TLS 和反向代理配置；
 - 没有提供浏览器 Web 界面或 CORS 支持。
-
-后续可以在这个后端之上增加 Web 前端、截止日期、搜索、分页以及鉴权。

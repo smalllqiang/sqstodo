@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { isAuthorizedRequest, validateApiToken } from '../auth.js';
 import {
   ValidationError,
   formatValidationMessage,
@@ -13,6 +14,7 @@ export const MAX_BODY_BYTES = 1024 * 1024;
 
 interface TodoServerOptions {
   onError?: (error: unknown) => void;
+  apiToken: string;
 }
 
 interface ErrorPayload {
@@ -190,6 +192,7 @@ async function handleRequest(
   store: TodoStore,
   request: IncomingMessage,
   response: ServerResponse,
+  apiToken: string,
 ): Promise<void> {
   const method = request.method ?? 'GET';
   const url = new URL(request.url ?? '/', 'http://localhost');
@@ -205,6 +208,36 @@ async function handleRequest(
     }
     sendJson(response, 200, { status: 'ok' });
     return;
+  }
+
+  if (pathname === '/health/ready') {
+    if (method !== 'GET') {
+      sendMethodNotAllowed(request, response, ['GET']);
+      return;
+    }
+    try {
+      await store.ping();
+    } catch {
+      sendError(response, 503, 'NOT_READY', '数据库暂不可用');
+      return;
+    }
+    sendJson(response, 200, { status: 'ready' });
+    return;
+  }
+
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    if (!isAuthorizedRequest(request.headers.authorization, apiToken)) {
+      sendError(
+        response,
+        401,
+        'UNAUTHORIZED',
+        '需要有效的 Bearer token',
+        undefined,
+        { 'WWW-Authenticate': 'Bearer' },
+      );
+      request.resume();
+      return;
+    }
   }
 
   if (pathname === '/api/todos') {
@@ -306,7 +339,8 @@ function handleRequestError(
   sendError(response, 500, 'INTERNAL_ERROR', '服务器内部错误');
 }
 
-export function createTodoServer(store: TodoStore, options: TodoServerOptions = {}): Server {
+export function createTodoServer(store: TodoStore, options: TodoServerOptions): Server {
+  validateApiToken(options.apiToken);
   const onError =
     options.onError ??
     ((error: unknown) => {
@@ -319,7 +353,7 @@ export function createTodoServer(store: TodoStore, options: TodoServerOptions = 
     request.on('error', () => {});
     response.on('error', () => {});
 
-    void handleRequest(store, request, response).catch((error: unknown) => {
+    void handleRequest(store, request, response, options.apiToken).catch((error: unknown) => {
       handleRequestError(error, response, onError);
     });
   });

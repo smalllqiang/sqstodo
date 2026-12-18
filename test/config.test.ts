@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   ConfigError,
@@ -7,15 +10,18 @@ import {
   DEFAULT_HOST,
   DEFAULT_PORT,
   readApiBaseUrl,
+  readApiToken,
   readServerConfig,
   redactDatabaseUrl,
 } from '../src/config.js';
+import { TEST_API_TOKEN } from './helpers/test-api-token.js';
 
 test('readServerConfig uses defaults and accepts overrides', () => {
-  assert.deepEqual(readServerConfig({}), {
+  assert.deepEqual(readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN }), {
     host: DEFAULT_HOST,
     port: DEFAULT_PORT,
     databaseUrl: DEFAULT_DATABASE_URL,
+    apiToken: TEST_API_TOKEN,
   });
 
   assert.deepEqual(
@@ -23,19 +29,33 @@ test('readServerConfig uses defaults and accepts overrides', () => {
       TODO_HOST: ' 0.0.0.0 ',
       TODO_PORT: ' 8080 ',
       TODO_DATABASE_URL: ' postgres://user:secret@db.example:5432/todos ',
+      TODO_API_TOKEN: ` ${TEST_API_TOKEN} `,
     }),
     {
       host: '0.0.0.0',
       port: 8080,
       databaseUrl: 'postgres://user:secret@db.example:5432/todos',
+      apiToken: TEST_API_TOKEN,
     },
   );
 
-  assert.equal(readServerConfig({ TODO_PORT: '0' }).port, 0);
-  assert.equal(readServerConfig({ TODO_HOST: '   ' }).host, DEFAULT_HOST);
-  assert.equal(readServerConfig({ TODO_DATABASE_URL: '   ' }).databaseUrl, DEFAULT_DATABASE_URL);
   assert.equal(
-    readServerConfig({ TODO_DATABASE_URL: 'postgresql://user@localhost/todos' }).databaseUrl,
+    readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN, TODO_PORT: '0' }).port,
+    0,
+  );
+  assert.equal(
+    readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN, TODO_HOST: '   ' }).host,
+    DEFAULT_HOST,
+  );
+  assert.equal(
+    readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN, TODO_DATABASE_URL: '   ' }).databaseUrl,
+    DEFAULT_DATABASE_URL,
+  );
+  assert.equal(
+    readServerConfig({
+      TODO_API_TOKEN: TEST_API_TOKEN,
+      TODO_DATABASE_URL: 'postgresql://user@localhost/todos',
+    }).databaseUrl,
     'postgresql://user@localhost/todos',
   );
 });
@@ -43,7 +63,7 @@ test('readServerConfig uses defaults and accepts overrides', () => {
 test('readServerConfig rejects invalid ports', () => {
   for (const port of ['abc', '-1', '65536', '12.5', '3000x']) {
     assert.throws(
-      () => readServerConfig({ TODO_PORT: port }),
+      () => readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN, TODO_PORT: port }),
       (error: unknown) => {
         assert.ok(error instanceof ConfigError);
         assert.match(error.message, /TODO_PORT/);
@@ -61,13 +81,79 @@ test('readServerConfig rejects invalid PostgreSQL URLs', () => {
     'postgres://',
   ]) {
     assert.throws(
-      () => readServerConfig({ TODO_DATABASE_URL: url }),
+      () => readServerConfig({ TODO_API_TOKEN: TEST_API_TOKEN, TODO_DATABASE_URL: url }),
       (error: unknown) => {
         assert.ok(error instanceof ConfigError);
         assert.match(error.message, /TODO_DATABASE_URL/);
         return true;
       },
     );
+  }
+});
+
+test('readServerConfig requires a valid API token', () => {
+  const invalidEnvs: NodeJS.ProcessEnv[] = [
+    {},
+    { TODO_API_TOKEN: '' },
+    { TODO_API_TOKEN: 'short' },
+    { TODO_API_TOKEN: 'x'.repeat(31) },
+    { TODO_API_TOKEN: `${TEST_API_TOKEN} with-space` },
+    { TODO_API_TOKEN: `${TEST_API_TOKEN}中文` },
+  ];
+  for (const env of invalidEnvs) {
+    assert.throws(
+      () => readServerConfig(env),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /TODO_API_TOKEN/);
+        return true;
+      },
+      JSON.stringify(env),
+    );
+  }
+});
+
+test('readApiToken supports a token file and rejects conflicting or invalid sources', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'sqstodo-token-'));
+  const tokenFile = join(directory, 'token');
+  try {
+    writeFileSync(tokenFile, `${TEST_API_TOKEN}\n`);
+    assert.equal(readApiToken({ TODO_API_TOKEN_FILE: tokenFile }), TEST_API_TOKEN);
+    assert.equal(readApiToken({ TODO_API_TOKEN: ` ${TEST_API_TOKEN} ` }), TEST_API_TOKEN);
+
+    assert.throws(
+      () =>
+        readApiToken({
+          TODO_API_TOKEN: TEST_API_TOKEN,
+          TODO_API_TOKEN_FILE: tokenFile,
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /只能设置一个/);
+        return true;
+      },
+    );
+
+    writeFileSync(tokenFile, 'too-short\n');
+    assert.throws(
+      () => readApiToken({ TODO_API_TOKEN_FILE: tokenFile }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /TODO_API_TOKEN_FILE/);
+        return true;
+      },
+    );
+
+    assert.throws(
+      () => readApiToken({ TODO_API_TOKEN_FILE: join(directory, 'missing') }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /无法读取 TODO_API_TOKEN_FILE/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

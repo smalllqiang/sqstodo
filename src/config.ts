@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { validateApiToken } from './auth.js';
+
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 3000;
 export const DEFAULT_DATABASE_URL = 'postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo';
@@ -7,6 +10,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   databaseUrl: string;
+  apiToken: string;
 }
 
 export class ConfigError extends Error {
@@ -56,6 +60,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   const databaseUrl = validateDatabaseUrl(
     env.TODO_DATABASE_URL?.trim() || DEFAULT_DATABASE_URL,
   );
+  const apiToken = readApiToken(env);
 
   const rawPort = env.TODO_PORT?.trim();
   let port = DEFAULT_PORT;
@@ -69,7 +74,47 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     }
   }
 
-  return { host, port, databaseUrl };
+  return { host, port, databaseUrl, apiToken };
+}
+
+/**
+ * Read the shared API token used by both the server and TUI. `TODO_API_TOKEN`
+ * and `TODO_API_TOKEN_FILE` are alternatives; the file variant keeps the token
+ * out of container environment variables and shell history.
+ */
+export function readApiToken(env: NodeJS.ProcessEnv = process.env): string {
+  const direct = env.TODO_API_TOKEN?.trim();
+  const tokenFile = env.TODO_API_TOKEN_FILE?.trim();
+  if (direct !== undefined && direct !== '' && tokenFile !== undefined && tokenFile !== '') {
+    throw new ConfigError('TODO_API_TOKEN 和 TODO_API_TOKEN_FILE 只能设置一个');
+  }
+
+  let rawToken: string;
+  let source: string;
+  if (tokenFile !== undefined && tokenFile !== '') {
+    try {
+      rawToken = readFileSync(tokenFile, 'utf8').trim();
+    } catch {
+      throw new ConfigError(`无法读取 TODO_API_TOKEN_FILE 指定的文件：${tokenFile}`);
+    }
+    source = 'TODO_API_TOKEN_FILE';
+  } else if (direct !== undefined && direct !== '') {
+    rawToken = direct;
+    source = 'TODO_API_TOKEN';
+  } else {
+    throw new ConfigError(
+      '必须设置 TODO_API_TOKEN 或 TODO_API_TOKEN_FILE，至少提供 32 个可见 ASCII 字符的随机 token',
+    );
+  }
+
+  try {
+    validateApiToken(rawToken);
+  } catch (error) {
+    throw new ConfigError(
+      `${source} 不合法：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return rawToken;
 }
 
 export function readApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {

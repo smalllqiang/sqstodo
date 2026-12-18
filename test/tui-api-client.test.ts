@@ -7,6 +7,7 @@ import {
   TodoApiClient,
 } from '../src/tui/api-client.js';
 import { createTestDatabase, type TestDatabase } from './helpers/test-database.js';
+import { TEST_API_TOKEN } from './helpers/test-api-token.js';
 
 let started: StartedTodoServer | undefined;
 let testDatabase: TestDatabase | undefined;
@@ -21,6 +22,7 @@ function server(): StartedTodoServer {
 beforeEach(async () => {
   testDatabase = await createTestDatabase();
   started = await startTodoServer({
+    apiToken: TEST_API_TOKEN,
     host: '127.0.0.1',
     port: 0,
     databaseUrl: testDatabase.url,
@@ -35,7 +37,7 @@ afterEach(async () => {
 });
 
 test('TodoApiClient creates, lists, updates and deletes todos through the HTTP API', async () => {
-  const client = new TodoApiClient(indexUrl(server()));
+  const client = new TodoApiClient(indexUrl(server()), { apiToken: TEST_API_TOKEN });
 
   assert.deepEqual(await client.list(), []);
 
@@ -104,8 +106,33 @@ test('TodoApiClient creates, lists, updates and deletes todos through the HTTP A
   );
 });
 
+test('TodoApiClient sends the bearer token and reports authorization failures', async () => {
+  const client = new TodoApiClient(server().url, { apiToken: TEST_API_TOKEN });
+  assert.deepEqual(await client.list(), []);
+
+  assert.throws(
+    () => new TodoApiClient(server().url, { apiToken: 'short' }),
+    /API token/,
+  );
+
+  const wrongTokenClient = new TodoApiClient(server().url, {
+    apiToken: `wrong-token-${'x'.repeat(32)}`,
+  });
+  await assert.rejects(
+    () => wrongTokenClient.list(),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 401);
+      assert.equal(error.code, 'UNAUTHORIZED');
+      assert.match(error.message, /Bearer token/);
+      return true;
+    },
+  );
+});
+
 test('TodoApiClient reports a network error with status 0 when the backend is unreachable', async () => {
   const temporary = await startTodoServer({
+    apiToken: TEST_API_TOKEN,
     host: '127.0.0.1',
     port: 0,
     databaseUrl: testDatabase!.url,
@@ -113,7 +140,7 @@ test('TodoApiClient reports a network error with status 0 when the backend is un
   const unreachableBaseUrl = temporary.url;
   await temporary.close();
 
-  const client = new TodoApiClient(unreachableBaseUrl);
+  const client = new TodoApiClient(unreachableBaseUrl, { apiToken: TEST_API_TOKEN });
   await assert.rejects(
     () => client.list(),
     (error: unknown) => {
@@ -139,6 +166,7 @@ test('TodoApiClient times out when the backend never responds', async () => {
   }
 
   const client = new TodoApiClient(`http://127.0.0.1:${address.port}`, {
+    apiToken: TEST_API_TOKEN,
     timeoutMs: 50,
   });
   try {

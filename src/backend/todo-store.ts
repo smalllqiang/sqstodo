@@ -376,6 +376,11 @@ export class TodoStore {
     });
   }
 
+  /** Used by the readiness probe to verify the database connection is usable. */
+  async ping(): Promise<void> {
+    await this.pool.query('SELECT 1');
+  }
+
   async close(): Promise<void> {
     if (this.closed) {
       return;

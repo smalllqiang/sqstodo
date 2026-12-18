@@ -1,3 +1,4 @@
+import { validateApiToken } from '../auth.js';
 import type {
   CreateTodoInput,
   Todo,
@@ -27,6 +28,7 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
 export interface TodoApiClientOptions {
   timeoutMs?: number;
+  apiToken: string;
 }
 
 interface ApiErrorDetails {
@@ -76,13 +78,16 @@ function describeFetchError(error: unknown): string {
 export class TodoApiClient implements TodoApi {
   readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly apiToken: string;
 
-  constructor(baseUrl: string, options: TodoApiClientOptions = {}) {
+  constructor(baseUrl: string, options: TodoApiClientOptions) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) {
       throw new RangeError('timeoutMs 必须是正数');
     }
+    validateApiToken(options.apiToken);
+    this.apiToken = options.apiToken;
   }
 
   async list(filter: TodoFilter = 'all', tag?: string): Promise<Todo[]> {
@@ -115,7 +120,10 @@ export class TodoApiClient implements TodoApi {
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      Authorization: `Bearer ${this.apiToken}`,
+    };
     let serializedBody: string | undefined;
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';

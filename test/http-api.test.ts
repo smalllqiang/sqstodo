@@ -10,6 +10,7 @@ import {
   type Todo,
 } from '../src/domain/todo.js';
 import { createTestDatabase, type TestDatabase } from './helpers/test-database.js';
+import { TEST_API_TOKEN } from './helpers/test-api-token.js';
 
 interface ApiErrorBody {
   error: {
@@ -24,10 +25,18 @@ let testDatabase: TestDatabase | undefined;
 let baseUrl = '';
 let serverErrors: unknown[] = [];
 
+function activeServer(): StartedTodoServer {
+  if (started === undefined) {
+    throw new Error('测试后端尚未启动');
+  }
+  return started;
+}
+
 beforeEach(async () => {
   serverErrors = [];
   testDatabase = await createTestDatabase();
   started = await startTodoServer({
+    apiToken: TEST_API_TOKEN,
     host: '127.0.0.1',
     port: 0,
     databaseUrl: testDatabase.url,
@@ -47,7 +56,10 @@ afterEach(async () => {
 });
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${TEST_API_TOKEN}`,
+  };
   let serializedBody: string | undefined;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -76,9 +88,75 @@ test('GET /health reports ok and an empty database lists no todos', async () => 
   assert.match(healthResponse.headers.get('content-type') ?? '', /^application\/json/);
   assert.deepEqual(await readJson<unknown>(healthResponse), { status: 'ok' });
 
+  const readinessResponse = await fetch(`${baseUrl}/health/ready`);
+  assert.equal(readinessResponse.status, 200);
+  assert.deepEqual(await readJson<unknown>(readinessResponse), { status: 'ready' });
+
   const listResponse = await call('GET', '/api/todos');
   assert.equal(listResponse.status, 200);
   assert.deepEqual(await readJson<unknown>(listResponse), { todos: [] });
+});
+
+test('API endpoints require a valid bearer token while health probes stay public', async () => {
+  for (const [method, path] of [
+    ['GET', '/api'],
+    ['GET', '/api/todos'],
+    ['GET', '/api/tags'],
+    ['POST', '/api/todos'],
+    ['GET', '/api/todos/1'],
+    ['GET', '/api/unknown'],
+  ] as const) {
+    const response = await fetch(`${baseUrl}${path}`, { method });
+    assert.equal(response.status, 401, `${method} ${path}`);
+    assert.equal(response.headers.get('www-authenticate'), 'Bearer');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal((await readJson<ApiErrorBody>(response)).error.code, 'UNAUTHORIZED');
+  }
+
+  for (const authorization of [
+    'Bearer',
+    'Bearer ',
+    'Basic dXNlcjpwYXNz',
+    'Token abc',
+    `Bearer wrong-token-${'x'.repeat(32)}`,
+    `Bearer ${TEST_API_TOKEN} extra`,
+  ]) {
+    const response = await fetch(`${baseUrl}/api/todos`, {
+      headers: { Authorization: authorization },
+    });
+    assert.equal(response.status, 401, authorization);
+    assert.equal((await readJson<ApiErrorBody>(response)).error.code, 'UNAUTHORIZED');
+  }
+
+  const unauthorizedPost = await fetch(`${baseUrl}/api/todos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{"title":',
+  });
+  assert.equal(unauthorizedPost.status, 401);
+  assert.equal((await readJson<ApiErrorBody>(unauthorizedPost)).error.code, 'UNAUTHORIZED');
+
+  const lowercaseScheme = await fetch(`${baseUrl}/api/todos`, {
+    headers: { Authorization: `bearer ${TEST_API_TOKEN}` },
+  });
+  assert.equal(lowercaseScheme.status, 200);
+
+  const healthResponse = await fetch(`${baseUrl}/health`);
+  assert.equal(healthResponse.status, 200);
+  const readinessResponse = await fetch(`${baseUrl}/health/ready`);
+  assert.equal(readinessResponse.status, 200);
+});
+
+test('readiness fails while liveness remains available when the database is unusable', async () => {
+  await activeServer().store.close();
+
+  const healthResponse = await fetch(`${baseUrl}/health`);
+  assert.equal(healthResponse.status, 200);
+  assert.deepEqual(await readJson<unknown>(healthResponse), { status: 'ok' });
+
+  const readinessResponse = await fetch(`${baseUrl}/health/ready`);
+  assert.equal(readinessResponse.status, 503);
+  assert.equal((await readJson<ApiErrorBody>(readinessResponse)).error.code, 'NOT_READY');
 });
 
 test('POST creates a todo with normalized fields and a Location header', async () => {
@@ -600,7 +678,7 @@ test('schedule validation rejects bad formats and missing start/end for a repeat
 test('JSON body handling rejects wrong content types, malformed JSON and oversized bodies', async () => {
   const wrongContentType = await fetch(`${baseUrl}/api/todos`, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
+    headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${TEST_API_TOKEN}` },
     body: JSON.stringify({ title: 'x' }),
   });
   assert.equal(wrongContentType.status, 415);
@@ -608,7 +686,7 @@ test('JSON body handling rejects wrong content types, malformed JSON and oversiz
 
   const malformed = await fetch(`${baseUrl}/api/todos`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_API_TOKEN}` },
     body: '{"title":',
   });
   assert.equal(malformed.status, 400);
@@ -616,7 +694,7 @@ test('JSON body handling rejects wrong content types, malformed JSON and oversiz
 
   const empty = await fetch(`${baseUrl}/api/todos`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_API_TOKEN}` },
     body: '',
   });
   assert.equal(empty.status, 400);
@@ -625,7 +703,7 @@ test('JSON body handling rejects wrong content types, malformed JSON and oversiz
   const validTodo = await createTodo('仍然可以创建');
   const patchWrongType = await fetch(`${baseUrl}/api/todos/${validTodo.id}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'text/plain' },
+    headers: { 'Content-Type': 'text/plain', Authorization: `Bearer ${TEST_API_TOKEN}` },
     body: JSON.stringify({ completed: true }),
   });
   assert.equal(patchWrongType.status, 415);
@@ -633,7 +711,7 @@ test('JSON body handling rejects wrong content types, malformed JSON and oversiz
   const oversizedBody = JSON.stringify({ title: 'x'.repeat(MAX_BODY_BYTES) });
   const oversized = await fetch(`${baseUrl}/api/todos`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_API_TOKEN}` },
     body: oversizedBody,
   });
   assert.equal(oversized.status, 413);
@@ -673,4 +751,8 @@ test('unknown routes and unsupported methods return structured errors', async ()
   const postHealth = await call('POST', '/health');
   assert.equal(postHealth.status, 405);
   assert.equal(postHealth.headers.get('allow'), 'GET');
+
+  const postReadiness = await call('POST', '/health/ready');
+  assert.equal(postReadiness.status, 405);
+  assert.equal(postReadiness.headers.get('allow'), 'GET');
 });

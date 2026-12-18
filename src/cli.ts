@@ -4,6 +4,7 @@ import { startTodoServer, type StartedTodoServer } from './backend/start.js';
 import {
   ConfigError,
   readApiBaseUrl,
+  readApiToken,
   readServerConfig,
   redactDatabaseUrl,
 } from './config.js';
@@ -24,6 +25,8 @@ const USAGE = `SQS TODO — TypeScript + PostgreSQL 的命令行 Todo 工具
   TODO_PORT     后端监听端口，默认 3000
   TODO_DATABASE_URL  PostgreSQL 连接串，默认 postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo
   TODO_API_URL  tui 命令连接的后端地址，默认 http://127.0.0.1:3000
+  TODO_API_TOKEN  server 和 tui 使用的 Bearer token（至少 32 个可见 ASCII 字符）
+  TODO_API_TOKEN_FILE  从文件读取 Bearer token，与 TODO_API_TOKEN 二选一
 `;
 
 class CliError extends Error {
@@ -154,7 +157,10 @@ async function runCombined(): Promise<number> {
   let closeFailed = false;
   try {
     if (!shutdown.signal.aborted) {
-      await launchTui(started.url, { signal: shutdown.signal });
+      await launchTui(started.url, {
+        apiToken: config.apiToken,
+        signal: shutdown.signal,
+      });
     }
   } finally {
     if (!(await closeStartedServer(started))) {
@@ -168,9 +174,10 @@ async function runCombined(): Promise<number> {
 async function runTuiOnly(): Promise<number> {
   ensureInteractiveTerminal();
   const apiBaseUrl = readApiBaseUrl();
+  const apiToken = readApiToken();
   const shutdown = createShutdownController();
   try {
-    await launchTui(apiBaseUrl, { signal: shutdown.signal });
+    await launchTui(apiBaseUrl, { apiToken, signal: shutdown.signal });
   } finally {
     shutdown.dispose();
   }

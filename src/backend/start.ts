@@ -1,9 +1,11 @@
 import type { Server } from 'node:http';
+import { validateApiToken } from '../auth.js';
 import { DEFAULT_DATABASE_URL } from '../config.js';
 import { createTodoServer } from './http-server.js';
 import { TodoStore } from './todo-store.js';
 
 export interface StartTodoServerOptions {
+  apiToken: string;
   host?: string;
   port?: number;
   databaseUrl?: string;
@@ -30,17 +32,18 @@ function hostForUrl(host: string): string {
 }
 
 export async function startTodoServer(
-  options: StartTodoServerOptions = {},
+  options: StartTodoServerOptions,
 ): Promise<StartedTodoServer> {
+  validateApiToken(options.apiToken);
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 3000;
   const databaseUrl = options.databaseUrl ?? DEFAULT_DATABASE_URL;
 
   const store = await TodoStore.open({ connectionString: databaseUrl });
-  const server = createTodoServer(
-    store,
-    options.onError === undefined ? {} : { onError: options.onError },
-  );
+  const server = createTodoServer(store, {
+    apiToken: options.apiToken,
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
+  });
 
   try {
     await new Promise<void>((resolve, reject) => {
