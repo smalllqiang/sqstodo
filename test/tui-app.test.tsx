@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { render } from 'ink-testing-library';
+import type { CreateTodoInput, Todo, TodoFilter, UpdateTodoInput } from '../src/domain/todo.js';
+import { App } from '../src/tui/App.js';
+import type { TodoApi } from '../src/tui/api-client.js';
+import { filterTodos } from '../src/tui/format.js';
+
+type View = ReturnType<typeof render>;
+
+class FakeTodoApi implements TodoApi {
+  readonly todos: Todo[] = [];
+  failNextList = false;
+  private nextId = 1;
+
+  async list(filter: TodoFilter = 'all'): Promise<Todo[]> {
+    if (this.failNextList) {
+      this.failNextList = false;
+      throw new Error('后端暂时不可用');
+    }
+    return filterTodos(this.todos, filter).map((todo) => ({ ...todo }));
+  }
+
+  seed(todos: Todo[]): void {
+    for (const todo of todos) {
+      this.todos.push(todo);
+      this.nextId = Math.max(this.nextId, todo.id + 1);
+    }
+  }
+
+  async create(input: CreateTodoInput): Promise<Todo> {
+    const now = '2026-01-01T00:00:00.000Z';
+    const todo: Todo = {
+      id: this.nextId++,
+      title: input.title,
+      description: input.description,
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.todos.unshift(todo);
+    return { ...todo };
+  }
+
+  async update(id: number, input: UpdateTodoInput): Promise<Todo> {
+    const index = this.todos.findIndex((todo) => todo.id === id);
+    const current = this.todos[index];
+    if (index < 0 || current === undefined) {
+      throw new Error('Todo 不存在');
+    }
+    const updated: Todo = {
+      ...current,
+      title: input.title ?? current.title,
+      description: input.description ?? current.description,
+      completed: input.completed ?? current.completed,
+    };
+    this.todos[index] = updated;
+    return { ...updated };
+  }
+
+  async delete(id: number): Promise<void> {
+    const index = this.todos.findIndex((todo) => todo.id === id);
+    if (index < 0) {
+      throw new Error('Todo 不存在');
+    }
+    this.todos.splice(index, 1);
+  }
+}
+
+function stripAnsi(frame: string): string {
+  return frame.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+}
+
+async function waitFor(
+  view: View,
+  predicate: (frame: string) => boolean,
+  description: string,
+): Promise<string> {
+  const deadline = Date.now() + 2000;
+  let frame = '';
+  while (Date.now() < deadline) {
+    frame = stripAnsi(view.lastFrame() ?? '');
+    if (predicate(frame)) {
+      return frame;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`等待 ${description} 超时，最后一帧：\n${frame}`);
+}
+
+async function waitForText(view: View, text: string): Promise<string> {
+  return waitFor(view, (frame) => frame.includes(text), text);
+}
+
+async function sleep(milliseconds: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+test('TUI adds, toggles, edits, filters and deletes todos', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+    assert.match(stripAnsi(view.lastFrame() ?? ''), /全部 0/);
+
+    // Add the first todo, leaving the description empty.
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('第一项');
+    await waitForText(view, '第一项');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    assert.equal(api.todos.length, 1);
+    assert.equal(api.todos[0]?.title, '第一项');
+    assert.equal(api.todos[0]?.description, '');
+
+    // Toggle the selected todo.
+    view.stdin.write(' ');
+    await waitForText(view, '已标记为完成');
+    assert.equal(api.todos[0]?.completed, true);
+
+    // Add a second todo and edit both fields with Tab.
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('第二项');
+    await waitForText(view, '第二项');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    assert.equal(api.todos[0]?.title, '第二项');
+
+    view.stdin.write('e');
+    await waitForText(view, '编辑 Todo');
+    await waitForText(view, '第二项');
+    view.stdin.write(' 改');
+    await waitForText(view, '第二项 改');
+    view.stdin.write('\t');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('新描述');
+    await waitForText(view, '新描述');
+    view.stdin.write('\r');
+    await waitForText(view, '已保存修改');
+    assert.equal(api.todos[0]?.title, '第二项 改');
+    assert.equal(api.todos[0]?.description, '新描述');
+    assert.equal(api.todos[0]?.completed, false);
+
+    // Cancel a delete.
+    view.stdin.write('d');
+    await waitForText(view, '删除 Todo');
+    await waitForText(view, 'y / Enter 确认');
+    view.stdin.write('n');
+    await waitFor(view, (frame) => !frame.includes('删除 Todo') && frame.includes('第二项 改'), '取消删除');
+    assert.equal(api.todos.length, 2);
+
+    // Confirm a delete.
+    view.stdin.write('d');
+    await waitForText(view, '删除 Todo');
+    view.stdin.write('y');
+    await waitFor(view, (frame) => frame.includes('已删除：第二项 改') && frame.includes('第一项'), '确认删除');
+    assert.deepEqual(api.todos.map((todo) => todo.title), ['第一项']);
+
+    // Filter to active (the remaining todo is completed, so the list is empty).
+    view.stdin.write('\u001b[C');
+    await waitFor(view, (frame) => frame.includes('当前筛选下没有 Todo') && frame.includes('待办 0'), '待办筛选');
+
+    // Filter to completed; the remaining todo is visible. Toggle it back and it leaves the view.
+    view.stdin.write('\u001b[C');
+    await waitFor(view, (frame) => frame.includes('第一项') && !frame.includes('当前筛选下没有 Todo'), '已完成筛选');
+    view.stdin.write(' ');
+    await waitFor(
+      view,
+      (frame) => frame.includes('已恢复为待办') && frame.includes('当前筛选下没有 Todo'),
+      '在已完成筛选中恢复待办',
+    );
+    assert.equal(api.todos[0]?.completed, false);
+
+    // Move left back to the active filter; the restored todo is visible again.
+    view.stdin.write('\u001b[D');
+    await waitForText(view, '第一项');
+    assert.match(stripAnsi(view.lastFrame() ?? ''), /待办 1/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI rejects an empty title and cancels the form with Escape', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('\r');
+    await waitForText(view, '标题不能为空');
+    assert.equal(api.todos.length, 0);
+
+    view.stdin.write('\u001b');
+    await waitFor(view, (frame) => !frame.includes('新建 Todo') && frame.includes('还没有 Todo'), 'Esc 取消表单');
+    assert.equal(api.todos.length, 0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI waits for a successful initial load before allowing mutations', async () => {
+  const api = new FakeTodoApi();
+  api.seed([
+    {
+      id: 1,
+      title: '既有待办 A',
+      description: '',
+      completed: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 2,
+      title: '既有待办 B',
+      description: '',
+      completed: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ]);
+  api.failNextList = true;
+
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+  try {
+    await waitForText(view, '加载失败：后端暂时不可用');
+    await waitForText(view, '列表加载失败，按 r 重试');
+
+    // Creating must stay blocked until the list has loaded successfully.
+    view.stdin.write('a');
+    await sleep(50);
+    assert.ok(!stripAnsi(view.lastFrame() ?? '').includes('新建 Todo'));
+    assert.equal(api.todos.length, 2);
+
+    // Retrying loads the existing todos; then creating is allowed and keeps them visible.
+    view.stdin.write('r');
+    await waitFor(
+      view,
+      (frame) => frame.includes('既有待办 A') && frame.includes('既有待办 B') && frame.includes('全部 2'),
+      '刷新后显示既有待办',
+    );
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('新增的待办');
+    await waitForText(view, '新增的待办');
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\r');
+    await waitFor(
+      view,
+      (frame) => frame.includes('已新增待办') && frame.includes('全部 3') && frame.includes('既有待办 A'),
+      '新增后保留既有待办',
+    );
+    assert.deepEqual(api.todos.map((todo) => todo.title), ['新增的待办', '既有待办 A', '既有待办 B']);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('TUI ignores Ctrl shortcuts in the list and form', async () => {
+  const api = new FakeTodoApi();
+  const view = render(<App api={api} apiBaseUrl="http://example.test" />);
+
+  try {
+    await waitForText(view, '还没有 Todo，按 a 新增一个');
+
+    // Ctrl+A must not open the create form.
+    view.stdin.write('\u0001');
+    await sleep(50);
+    assert.ok(!stripAnsi(view.lastFrame() ?? '').includes('新建 Todo'));
+
+    view.stdin.write('a');
+    await waitForText(view, '新建 Todo');
+    view.stdin.write('abc');
+    await waitForText(view, 'abc');
+
+    // Ctrl+A/E/U must not insert stray letters into the title.
+    view.stdin.write('\u0001');
+    view.stdin.write('\u0005');
+    view.stdin.write('\u0015');
+    await sleep(30);
+    view.stdin.write('X');
+    await waitForText(view, 'abcX');
+
+    // Exercise cursor movement, Delete and Backspace: abcX -> abYcX -> abYX -> abX -> abZX.
+    view.stdin.write('\u001b[D');
+    await sleep(20);
+    view.stdin.write('\u001b[D');
+    await sleep(20);
+    view.stdin.write('Y');
+    await waitForText(view, 'abYcX');
+    view.stdin.write('\u001b[3~');
+    await waitForText(view, 'abYX');
+    view.stdin.write('\u007f');
+    await waitForText(view, 'abX');
+    view.stdin.write('Z');
+    await waitForText(view, 'abZX');
+
+    view.stdin.write('\r');
+    await waitForText(view, 'Enter 保存');
+    view.stdin.write('\r');
+    await waitForText(view, '已新增待办');
+    assert.equal(api.todos[0]?.title, 'abZX');
+
+    // Ctrl+D in the list must not open the delete confirmation.
+    view.stdin.write('\u0004');
+    await sleep(50);
+    assert.ok(!stripAnsi(view.lastFrame() ?? '').includes('删除 Todo'));
+    assert.equal(api.todos.length, 1);
+  } finally {
+    view.unmount();
+  }
+});

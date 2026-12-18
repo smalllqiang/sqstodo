@@ -1,0 +1,291 @@
+# SQS TODO
+
+一个使用 **TypeScript** 编写的命令行 Todo 工具：后端提供基于 **SQLite** 的 Todo CRUD HTTP API，前端是一个用 **Ink（React）** 实现的简易终端界面（TUI）。
+
+TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一条命令同时启动后端和 TUI，也可以把后端和 TUI 分在两个终端运行。
+
+## 功能
+
+- Todo 的新增、查询、修改、删除（CRUD）
+- SQLite 持久化，默认数据库文件为 `data/todos.db`
+- TUI 中支持新增、编辑、切换完成状态、删除（带确认）、全部/待办/已完成筛选、刷新
+- TUI 可连接本机或远程后端（`TODO_API_URL`）
+- 后端参数校验和统一的 JSON 错误格式
+- 列表分页窗口：待办较多时自动滚动，并提示上方/下方剩余项数
+
+## 技术栈
+
+- Node.js >= 22.13（使用已无需实验性标志的内置 `node:sqlite`，无需编译原生 SQLite 模块；Node 24 下不会输出 `ExperimentalWarning`）
+- TypeScript 5.9，ESM
+- Node.js 内置 `node:http`，无 Web 框架
+- Ink 8 + React 19（文本输入框为项目内自实现的 `LineInput`）
+- 测试使用 Node.js 内置的测试运行器（`node:test`）、`tsx` 和 `ink-testing-library`
+
+## 快速开始
+
+```bash
+npm install
+npm start
+```
+
+`npm start` 会：
+
+1. 在 `127.0.0.1:3000` 启动内嵌 HTTP 后端；
+2. 使用 `data/todos.db` 作为 SQLite 数据库；
+3. 打开 TUI。按 `q` 退出后，内嵌后端也会一起关闭。
+
+`npm start` 需要交互式终端；在 CI 或其他无 TTY 环境中，请使用 `npm run server` 只启动后端。
+
+### 分开运行后端和 TUI
+
+终端 A：
+
+```bash
+npm run server
+```
+
+终端 B：
+
+```bash
+npm run tui
+```
+
+`tui` 默认连接 `http://127.0.0.1:3000`。后端使用了其他端口时，指定 `TODO_API_URL`：
+
+```bash
+TODO_PORT=3001 npm run server
+# 另一个终端
+TODO_API_URL=http://127.0.0.1:3001 npm run tui
+```
+
+## TUI 按键
+
+| 按键 | 作用 |
+| --- | --- |
+| `↑` / `↓`（或 `k` / `j`） | 在列表中移动 |
+| `←` / `→` | 在“全部 / 待办 / 已完成”之间切换筛选 |
+| `空格` | 切换选中 Todo 的完成状态 |
+| `a` | 新增 Todo |
+| `e` | 编辑选中的 Todo（标题和描述） |
+| `d` | 删除选中的 Todo，需要再次确认 |
+| `r` | 从后端重新加载列表 |
+| `q` | 退出 TUI |
+
+在新增/编辑表单中：
+
+| 按键 | 作用 |
+| --- | --- |
+| `Tab` / `↑` / `↓` | 在标题和描述字段间切换 |
+| `←` / `→`、`Home` / `End` | 在输入框内移动光标 |
+| `Backspace` / `Delete` | 删除光标前/后的字符 |
+| `Enter` | 在标题字段进入描述字段；在描述字段保存 |
+| `Esc` | 取消并返回列表 |
+
+在删除确认框中，`y` 或 `Enter` 确认删除，`n` 或 `Esc` 取消。
+
+说明：
+
+- 输入框会忽略 `Ctrl+A`、`Ctrl+E`、`Ctrl+U` 等 Ctrl 组合键，不会把其中的字母插入文本。
+- 首次加载失败时，界面会显示“列表加载失败，按 r 重试”，在成功加载列表前不会执行新增、编辑、删除或切换完成状态，避免用空列表覆盖服务端已有数据。
+- TUI 的 HTTP 请求有 10 秒超时；超时或失败后可按 `r` 重试。
+- 使用 `q` 或终端 `Ctrl+C` 退出时，退出码为 `0`；收到外部 `SIGINT` / `SIGTERM` 时会先恢复终端，再关闭后端和 SQLite，退出码分别为 `130` / `143`。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TODO_HOST` | `127.0.0.1` | 后端监听地址 |
+| `TODO_PORT` | `3000` | 后端监听端口 |
+| `TODO_DB_PATH` | `data/todos.db` | SQLite 数据库文件路径 |
+| `TODO_API_URL` | `http://127.0.0.1:3000` | 仅 `tui` 命令使用，指定要连接的后端地址；可以带路径前缀，但不能带查询参数或 `#` 片段 |
+
+默认只监听本机回环地址。项目目前没有鉴权和权限控制，如果改成监听 `0.0.0.0` 或对外暴露端口，请自行放在可信网络或带鉴权的反向代理之后。
+
+## HTTP API
+
+所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。时间字段是 UTC 的 ISO 8601 字符串。
+
+### 接口一览
+
+| 方法与路径 | 说明 | 成功状态码 |
+| --- | --- | --- |
+| `GET /health` | 健康检查，返回 `{ "status": "ok" }` | 200 |
+| `GET /api/todos` | 列出 Todo；可用 `?status=all\|active\|completed` 筛选，默认 `all` | 200 |
+| `POST /api/todos` | 新增 Todo | 201 |
+| `GET /api/todos/:id` | 获取单个 Todo | 200 |
+| `PATCH /api/todos/:id` | 修改 Todo 的任意部分字段 | 200 |
+| `DELETE /api/todos/:id` | 删除 Todo | 204（无响应体） |
+
+列表按创建时间倒序返回；同一毫秒创建的多条记录按 id 倒序。`GET /api/todos` 的响应格式：
+
+```json
+{
+  "todos": [
+    {
+      "id": 1,
+      "title": "买牛奶",
+      "description": "两盒",
+      "completed": false,
+      "createdAt": "2026-12-18T17:58:16.196Z",
+      "updatedAt": "2026-12-18T17:58:16.196Z"
+    }
+  ]
+}
+```
+
+其余成功响应直接返回 Todo 对象；`POST` 还会带 `Location: /api/todos/:id` 响应头。
+
+### 创建 Todo
+
+`POST /api/todos` 的请求体：
+
+```json
+{
+  "title": "买牛奶",
+  "description": "两盒"
+}
+```
+
+- `title` 必填，字符串，去除首尾空白后不能为空，最多 200 个字符（按 Unicode 码点计数）
+- `description` 可选，字符串，默认空字符串，去除首尾空白后最多 2000 个字符
+- 不接受未列出的字段
+
+### 修改 Todo
+
+`PATCH /api/todos/:id` 的请求体可以包含以下任意字段，至少提供一个：
+
+```json
+{
+  "title": "买两盒牛奶",
+  "description": "全脂",
+  "completed": true
+}
+```
+
+- 未提供的字段保持不变
+- `completed` 必须是布尔值
+- 不接受未列出的字段，空对象 `{}` 会被拒绝
+
+### 错误格式
+
+错误响应统一为：
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "请求参数不合法：标题不能为空",
+    "details": {
+      "title": "标题不能为空"
+    }
+  }
+}
+```
+
+常见状态码与错误码：
+
+| HTTP 状态码 | 错误码 | 场景 |
+| --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | 字段缺失、类型错误、超长、未知字段、非法 `status` |
+| 400 | `INVALID_JSON` | 请求体为空或不是合法 JSON |
+| 400 | `INVALID_REQUEST` | 读取请求体失败 |
+| 404 | `NOT_FOUND` | Todo 或路由不存在 |
+| 405 | `METHOD_NOT_ALLOWED` | 方法不支持，响应带 `Allow` 头 |
+| 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 1 MiB |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | 写请求的 `Content-Type` 不是 `application/json` |
+| 500 | `INTERNAL_ERROR` | 未预期的服务端错误 |
+
+### curl 示例
+
+```bash
+# 健康检查
+curl -s http://127.0.0.1:3000/health
+
+# 新增
+curl -s -X POST http://127.0.0.1:3000/api/todos \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"写周报","description":"总结本周进展"}'
+
+# 查看全部 / 只看待办
+curl -s http://127.0.0.1:3000/api/todos
+curl -s 'http://127.0.0.1:3000/api/todos?status=active'
+
+# 获取、修改、删除（把 1 换成实际的 id）
+curl -s http://127.0.0.1:3000/api/todos/1
+curl -s -X PATCH http://127.0.0.1:3000/api/todos/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"completed":true}'
+curl -s -X DELETE http://127.0.0.1:3000/api/todos/1
+```
+
+## 数据存储
+
+SQLite 表结构：
+
+```sql
+CREATE TABLE IF NOT EXISTS todos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+  description TEXT NOT NULL DEFAULT '',
+  completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+```
+
+数据库文件默认位于 `data/todos.db`，启动时会自动创建父目录。文件数据库使用 WAL 模式；`data/`、`*.db`、`*.db-shm`、`*.db-wal` 已在 `.gitignore` 中忽略。
+
+## 项目结构
+
+```text
+src/
+  cli.ts                  命令行入口：start / server / tui
+  config.ts               环境变量解析
+  shutdown.ts             SIGINT/SIGTERM 处理与退出码
+  domain/
+    todo.ts               Todo 类型、校验、筛选解析
+  backend/
+    todo-store.ts         node:sqlite 数据访问层
+    http-server.ts        HTTP 路由、请求解析、错误响应
+    start.ts              后端启动与优雅关闭
+  tui/
+    launch.tsx            Ink 渲染与退出清理（使用 Ink 的 alternate screen）
+    App.tsx               列表、筛选、键盘交互、状态管理
+    TodoForm.tsx          新增/编辑表单
+    LineInput.tsx         单行文本输入（光标移动、编辑、Ctrl 快捷键过滤）
+    ConfirmDelete.tsx     删除确认
+    api-client.ts         TUI 使用的 HTTP 客户端
+    format.ts             文本截断和列表辅助函数
+test/
+  config.test.ts          环境变量解析测试
+  http-api.test.ts        HTTP API 集成测试
+  shutdown.test.ts        信号处理和退出码测试
+  todo-store.test.ts      SQLite 存储测试
+  tui-app.test.tsx        TUI 按键和交互测试
+  tui-api-client.test.ts  TUI API 客户端测试
+  tui-format.test.ts      TUI 文本截断和筛选辅助测试
+```
+
+## 开发脚本
+
+| 命令 | 说明 |
+| --- | --- |
+| `npm start` / `npm run dev` | 使用 `tsx` 启动后端 + TUI |
+| `npm run server` | 使用 `tsx` 只启动后端 |
+| `npm run tui` | 使用 `tsx` 只启动 TUI |
+| `npm test` | 运行测试 |
+| `npm run typecheck` | TypeScript 类型检查（含测试） |
+| `npm run build` | 编译到 `dist/` |
+| `npm run start:prod` | 运行编译后的后端 + TUI（先执行 `npm run build`） |
+| `npm run server:prod` | 运行编译后的后端（先执行 `npm run build`） |
+
+## 当前限制与后续方向
+
+这是先完成后端 CRUD 和简易 TUI 的第一阶段版本，目前：
+
+- 单用户、无鉴权、无多设备同步；
+- TUI 只管理标题、描述和完成状态，没有截止日期、优先级、标签；
+- TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
+- 没有提供浏览器 Web 界面或 CORS 支持。
+
+后续可以在这个后端之上增加 Web 前端、截止日期、标签、搜索、分页以及鉴权。

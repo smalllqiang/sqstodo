@@ -1,0 +1,181 @@
+import { useRef, useState } from 'react';
+import { Box, Text, useInput } from 'ink';
+import {
+  TODO_DESCRIPTION_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+  type CreateTodoInput,
+} from '../domain/todo.js';
+import { getErrorMessage } from './format.js';
+import { LineInput } from './LineInput.js';
+
+interface TodoFormProps {
+  mode: 'create' | 'edit';
+  initial?: {
+    title: string;
+    description: string;
+  };
+  width: number;
+  onSubmit(input: CreateTodoInput): Promise<void>;
+  onCancel(): void;
+}
+
+type Field = 'title' | 'description';
+
+function characterCount(value: string): number {
+  return Array.from(value).length;
+}
+
+export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormProps) {
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [field, setField] = useState<Field>('title');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+
+  useInput((_input, key) => {
+    if (savingRef.current) {
+      return;
+    }
+    if (key.ctrl || key.meta) {
+      return;
+    }
+    if (key.escape) {
+      onCancel();
+      return;
+    }
+    if (key.tab || key.upArrow || key.downArrow) {
+      setField((current) => (current === 'title' ? 'description' : 'title'));
+      setError(null);
+    }
+  });
+
+  const validateTitle = (value: string): string | null => {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      return '标题不能为空';
+    }
+    if (characterCount(trimmed) > TODO_TITLE_MAX_LENGTH) {
+      return `标题最多 ${TODO_TITLE_MAX_LENGTH} 个字符`;
+    }
+    return null;
+  };
+
+  const handleTitleSubmit = (value: string): void => {
+    if (savingRef.current) {
+      return;
+    }
+    const titleError = validateTitle(value);
+    if (titleError !== null) {
+      setError(titleError);
+      return;
+    }
+    setError(null);
+    setField('description');
+  };
+
+  const submit = async (): Promise<void> => {
+    if (savingRef.current) {
+      return;
+    }
+
+    const titleError = validateTitle(title);
+    if (titleError !== null) {
+      setField('title');
+      setError(titleError);
+      return;
+    }
+    if (characterCount(description.trim()) > TODO_DESCRIPTION_MAX_LENGTH) {
+      setField('description');
+      setError(`描述最多 ${TODO_DESCRIPTION_MAX_LENGTH} 个字符`);
+      return;
+    }
+
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+
+    try {
+      await onSubmit({
+        title: title.trim(),
+        description: description.trim(),
+      });
+    } catch (submitError) {
+      savingRef.current = false;
+      setSaving(false);
+      setError(getErrorMessage(submitError));
+    }
+  };
+
+  const handleChange = (setter: (value: string) => void, value: string): void => {
+    setter(value);
+    if (error !== null) {
+      setError(null);
+    }
+  };
+
+  const labelColor = (current: Field): string | undefined =>
+    field === current ? 'cyan' : undefined;
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+      width={width}
+    >
+      <Text bold color="cyan">
+        {mode === 'create' ? '新建 Todo' : '编辑 Todo'}
+      </Text>
+
+      <Box marginTop={1}>
+        <Text color={labelColor('title')}>{field === 'title' ? '❯' : ' '}</Text>
+        <Box width={7}>
+          <Text color={labelColor('title')}>标题</Text>
+        </Box>
+        <LineInput
+          value={title}
+          onChange={(value) => handleChange(setTitle, value)}
+          onSubmit={handleTitleSubmit}
+          focus={!saving && field === 'title'}
+          placeholder="要做什么？"
+        />
+      </Box>
+
+      <Box>
+        <Text color={labelColor('description')}>{field === 'description' ? '❯' : ' '}</Text>
+        <Box width={7}>
+          <Text color={labelColor('description')}>描述</Text>
+        </Box>
+        <LineInput
+          value={description}
+          onChange={(value) => handleChange(setDescription, value)}
+          onSubmit={() => {
+            void submit();
+          }}
+          focus={!saving && field === 'description'}
+          placeholder="可选"
+        />
+      </Box>
+
+      <Box marginTop={1}>
+        {error !== null ? (
+          <Text color="red">{error}</Text>
+        ) : saving ? (
+          <Text color="yellow">保存中…</Text>
+        ) : (
+          <Text dimColor>
+            Tab/↑↓ 切换字段 · Enter {field === 'title' ? '下一项' : '保存'} · Esc 取消
+          </Text>
+        )}
+      </Box>
+
+      <Box marginTop={1}>
+        <Text dimColor>
+          {mode === 'create' ? '新 Todo 会加入“全部”列表。' : '完成状态请在列表中切换。'}
+        </Text>
+      </Box>
+    </Box>
+  );
+}

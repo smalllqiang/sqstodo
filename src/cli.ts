@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { startTodoServer, type StartedTodoServer } from './backend/start.js';
+import { ConfigError, readApiBaseUrl, readServerConfig } from './config.js';
+import { createShutdownController } from './shutdown.js';
+import { launchTui } from './tui/launch.js';
+
+const USAGE = `SQS TODO — TypeScript + SQLite 的命令行 Todo 工具
+
+用法:
+  sqstodo [start]    启动内置后端并打开 TUI（默认命令）
+  sqstodo server     只启动后端 HTTP API
+  sqstodo tui        连接已有后端并打开 TUI
+  sqstodo --help     显示本帮助
+  sqstodo --version  显示版本号
+
+环境变量:
+  TODO_HOST     后端监听地址，默认 127.0.0.1
+  TODO_PORT     后端监听端口，默认 3000
+  TODO_DB_PATH  SQLite 数据库文件，默认 data/todos.db
+  TODO_API_URL  tui 命令连接的后端地址，默认 http://127.0.0.1:3000
+`;
+
+class CliError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliError';
+  }
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+  ) {
+    return (error as { code: string }).code;
+  }
+  return undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function startupErrorMessage(error: unknown, host: string, port: number): string {
+  const code = errnoCode(error);
+  if (code === 'EADDRINUSE') {
+    return `无法启动后端：端口 ${port} 已被占用。请更换 TODO_PORT，或先关闭占用该端口的进程。`;
+  }
+  if (code === 'EACCES') {
+    return `无法启动后端：没有权限监听端口 ${port}。`;
+  }
+  if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND') {
+    return `无法启动后端：无法绑定主机 ${host}。请检查 TODO_HOST。`;
+  }
+  return `无法启动后端：${errorMessage(error)}`;
+}
+
+function readVersion(): string {
+  try {
+    const raw = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'version' in parsed &&
+      typeof parsed.version === 'string'
+    ) {
+      return parsed.version;
+    }
+  } catch {
+    // Fall through to the fallback version.
+  }
+  return 'unknown';
+}
+
+function ensureInteractiveTerminal(): void {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new CliError(
+      '交互式 TUI 需要在终端中运行；无终端环境请使用 `npm run server` 只启动后端。',
+    );
+  }
+}
+
+async function closeStartedServer(started: StartedTodoServer): Promise<boolean> {
+  try {
+    await started.close();
+    return true;
+  } catch (error) {
+    console.error(`关闭后端时出错：${errorMessage(error)}`);
+    return false;
+  }
+}
+
+async function runServer(): Promise<number> {
+  const config = readServerConfig();
+  const shutdown = createShutdownController();
+  let started: StartedTodoServer;
+  try {
+    started = await startTodoServer({
+      ...config,
+      onError: (error) => {
+        console.error('[sqstodo] 未处理的后端错误:', error);
+      },
+    });
+  } catch (error) {
+    shutdown.dispose();
+    throw new CliError(startupErrorMessage(error, config.host, config.port));
+  }
+
+  const announced = !shutdown.signal.aborted;
+  if (announced) {
+    console.log('SQS TODO 后端已启动');
+    console.log(`  地址: ${started.url}`);
+    console.log(
+      `  数据库: ${config.dbPath === ':memory:' ? ':memory:' : resolve(config.dbPath)}`,
+    );
+    console.log('按 Ctrl+C 停止。');
+  }
+
+  await shutdown.shutdown;
+  const closed = await closeStartedServer(started);
+  shutdown.dispose();
+
+  if (announced) {
+    console.log(closed ? '\n后端已停止。' : '\n后端停止时出现错误。');
+  }
+  return closed ? shutdown.exitCode() : 1;
+}
+
+async function runCombined(): Promise<number> {
+  ensureInteractiveTerminal();
+  const config = readServerConfig();
+  const shutdown = createShutdownController();
+  let started: StartedTodoServer;
+  try {
+    started = await startTodoServer({
+      ...config,
+      onError: () => {
+        // The TUI owns the terminal in combined mode; unexpected server errors
+        // are still returned to clients as generic 500 responses.
+      },
+    });
+  } catch (error) {
+    shutdown.dispose();
+    throw new CliError(startupErrorMessage(error, config.host, config.port));
+  }
+
+  let closeFailed = false;
+  try {
+    if (!shutdown.signal.aborted) {
+      await launchTui(started.url, { signal: shutdown.signal });
+    }
+  } finally {
+    if (!(await closeStartedServer(started))) {
+      closeFailed = true;
+    }
+    shutdown.dispose();
+  }
+  return closeFailed ? 1 : shutdown.exitCode();
+}
+
+async function runTuiOnly(): Promise<number> {
+  ensureInteractiveTerminal();
+  const apiBaseUrl = readApiBaseUrl();
+  const shutdown = createShutdownController();
+  try {
+    await launchTui(apiBaseUrl, { signal: shutdown.signal });
+  } finally {
+    shutdown.dispose();
+  }
+  return shutdown.exitCode();
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [command = 'start', ...rest] = argv;
+
+  if (command === '--help' || command === '-h' || command === 'help') {
+    console.log(USAGE);
+    return 0;
+  }
+  if (command === '--version' || command === '-v') {
+    console.log(readVersion());
+    return 0;
+  }
+  if (rest.length > 0) {
+    throw new CliError(`未知参数：${rest.join(' ')}\n\n${USAGE}`);
+  }
+
+  if (command === 'start') {
+    return runCombined();
+  }
+  if (command === 'server') {
+    return runServer();
+  }
+  if (command === 'tui') {
+    return runTuiOnly();
+  }
+  throw new CliError(`未知命令：${command}\n\n${USAGE}`);
+}
+
+main(process.argv.slice(2))
+  .then((exitCode) => {
+    process.exitCode = exitCode;
+  })
+  .catch((error: unknown) => {
+    if (error instanceof CliError || error instanceof ConfigError) {
+      console.error(`错误：${error.message}`);
+    } else {
+      console.error('发生未预期的错误：', error);
+    }
+    process.exitCode = 1;
+  });

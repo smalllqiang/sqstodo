@@ -1,0 +1,55 @@
+export const DEFAULT_HOST = '127.0.0.1';
+export const DEFAULT_PORT = 3000;
+export const DEFAULT_DB_PATH = 'data/todos.db';
+export const DEFAULT_API_URL = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  dbPath: string;
+}
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const host = env.TODO_HOST?.trim() || DEFAULT_HOST;
+  const dbPath = env.TODO_DB_PATH?.trim() || DEFAULT_DB_PATH;
+
+  const rawPort = env.TODO_PORT?.trim();
+  let port = DEFAULT_PORT;
+  if (rawPort !== undefined && rawPort !== '') {
+    if (!/^\d+$/.test(rawPort)) {
+      throw new ConfigError('TODO_PORT 必须是 0 到 65535 之间的整数');
+    }
+    port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new ConfigError('TODO_PORT 必须是 0 到 65535 之间的整数');
+    }
+  }
+
+  return { host, port, dbPath };
+}
+
+export function readApiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const rawUrl = env.TODO_API_URL?.trim() || DEFAULT_API_URL;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ConfigError('TODO_API_URL 必须是合法的 HTTP(S) URL，例如 http://127.0.0.1:3000');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ConfigError('TODO_API_URL 只支持 http:// 或 https://');
+  }
+  if (rawUrl.includes('?') || rawUrl.includes('#')) {
+    throw new ConfigError('TODO_API_URL 不能包含查询参数或片段，例如应使用 http://127.0.0.1:3000');
+  }
+
+  return rawUrl.replace(/\/+$/, '');
+}

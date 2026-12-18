@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { afterEach, beforeEach, test } from 'node:test';
+import { startTodoServer, type StartedTodoServer } from '../src/backend/start.js';
+import {
+  ApiRequestError,
+  TodoApiClient,
+} from '../src/tui/api-client.js';
+
+let started: StartedTodoServer | undefined;
+
+function server(): StartedTodoServer {
+  if (started === undefined) {
+    throw new Error('测试后端尚未启动');
+  }
+  return started;
+}
+
+beforeEach(async () => {
+  started = await startTodoServer({
+    host: '127.0.0.1',
+    port: 0,
+    dbPath: ':memory:',
+  });
+});
+
+afterEach(async () => {
+  await started?.close();
+  started = undefined;
+});
+
+test('TodoApiClient creates, lists, updates and deletes todos through the HTTP API', async () => {
+  const client = new TodoApiClient(indexUrl(server()));
+
+  assert.deepEqual(await client.list(), []);
+
+  const first = await client.create({ title: '第一项', description: '描述' });
+  const second = await client.create({ title: '第二项', description: '' });
+  assert.equal(first.completed, false);
+  assert.deepEqual(
+    (await client.list()).map((todo) => todo.id),
+    [second.id, first.id],
+  );
+  assert.deepEqual(
+    (await client.list('all')).map((todo) => todo.id),
+    [second.id, first.id],
+  );
+
+  const completed = await client.update(first.id, { completed: true });
+  assert.equal(completed.completed, true);
+  assert.deepEqual(
+    (await client.list('completed')).map((todo) => todo.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    (await client.list('active')).map((todo) => todo.id),
+    [second.id],
+  );
+
+  await client.delete(first.id);
+  assert.deepEqual(
+    (await client.list()).map((todo) => todo.id),
+    [second.id],
+  );
+
+  await assert.rejects(
+    () => client.update(first.id, { completed: false }),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 404);
+      assert.equal(error.code, 'NOT_FOUND');
+      assert.match(error.message, /不存在/);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => client.create({ title: '   ', description: '' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 400);
+      assert.equal(error.code, 'VALIDATION_ERROR');
+      assert.match(error.message, /标题不能为空/);
+      return true;
+    },
+  );
+});
+
+test('TodoApiClient reports a network error with status 0 when the backend is unreachable', async () => {
+  const temporary = await startTodoServer({
+    host: '127.0.0.1',
+    port: 0,
+    dbPath: ':memory:',
+  });
+  const unreachableBaseUrl = temporary.url;
+  await temporary.close();
+
+  const client = new TodoApiClient(unreachableBaseUrl);
+  await assert.rejects(
+    () => client.list(),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 0);
+      assert.equal(error.code, 'NETWORK_ERROR');
+      assert.match(error.message, /无法连接后端/);
+      return true;
+    },
+  );
+});
+
+test('TodoApiClient times out when the backend never responds', async () => {
+  const hangingServer = createServer(() => {
+    // Intentionally never respond.
+  });
+  await new Promise<void>((resolve) => {
+    hangingServer.listen(0, '127.0.0.1', resolve);
+  });
+  const address = hangingServer.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('无法确定测试服务器端口');
+  }
+
+  const client = new TodoApiClient(`http://127.0.0.1:${address.port}`, {
+    timeoutMs: 50,
+  });
+  try {
+    await assert.rejects(
+      () => client.list(),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.status, 0);
+        assert.equal(error.code, 'TIMEOUT');
+        assert.match(error.message, /超时/);
+        return true;
+      },
+    );
+  } finally {
+    hangingServer.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      hangingServer.close(() => resolve());
+    });
+  }
+});
+
+function indexUrl(serverInstance: StartedTodoServer): string {
+  return `${serverInstance.url}/`;
+}

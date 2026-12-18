@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-shm
+*.db-wal
+.npm-cache/
+.npm-logs/
+coverage/
+.DS_Store

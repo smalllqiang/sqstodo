@@ -1,0 +1,450 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Text, useApp, useInput } from 'ink';
+import {
+  TODO_FILTERS,
+  type CreateTodoInput,
+  type Todo,
+  type TodoFilter,
+} from '../domain/todo.js';
+import type { TodoApi } from './api-client.js';
+import { ConfirmDelete } from './ConfirmDelete.js';
+import { TodoForm } from './TodoForm.js';
+import {
+  FILTER_LABELS,
+  countTodos,
+  filterTodos,
+  getErrorMessage,
+  truncateToWidth,
+} from './format.js';
+
+interface AppProps {
+  api: TodoApi;
+  apiBaseUrl: string;
+}
+
+type FormState =
+  | { mode: 'create' }
+  | { mode: 'edit'; todo: Todo };
+
+const MAX_ITEM_WINDOW = 7;
+// Borders, header, tabs, scroll hints, detail, status and key hints add up to
+// 15 rows in the list screen.
+const CHROME_ROWS = 15;
+
+function useTerminalSize(): { columns: number; rows: number } {
+  const [size, setSize] = useState({
+    columns: process.stdout.columns ?? 80,
+    rows: process.stdout.rows ?? 24,
+  });
+
+  useEffect(() => {
+    const handleResize = (): void => {
+      setSize({
+        columns: process.stdout.columns ?? 80,
+        rows: process.stdout.rows ?? 24,
+      });
+    };
+    handleResize();
+    process.stdout.on('resize', handleResize);
+    return () => {
+      process.stdout.off('resize', handleResize);
+    };
+  }, []);
+
+  return size;
+}
+
+export function App({ api, apiBaseUrl }: AppProps) {
+  const { exit } = useApp();
+  const { columns, rows } = useTerminalSize();
+  const frameWidth = Math.max(48, Math.min(columns, 100));
+  const contentWidth = frameWidth - 4;
+  const itemWindow = Math.max(1, Math.min(MAX_ITEM_WINDOW, rows - CHROME_ROWS));
+
+  const [todos, setTodos] = useState<Todo[]>([]);
+  const [filter, setFilter] = useState<TodoFilter>('all');
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [form, setForm] = useState<FormState | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Todo | null>(null);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const loaded = await api.list('all');
+        if (!cancelled) {
+          setTodos(loaded);
+          setLoading(false);
+          setHasLoaded(true);
+          setErrorMessage(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setLoading(false);
+          setErrorMessage(`加载失败：${getErrorMessage(error)}`);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  const visibleTodos = useMemo(() => filterTodos(todos, filter), [todos, filter]);
+  const counts = useMemo(() => countTodos(todos), [todos]);
+
+  const foundIndex = visibleTodos.findIndex((todo) => todo.id === selectedId);
+  const selectedIndex =
+    foundIndex >= 0 ? foundIndex : visibleTodos.length > 0 ? 0 : -1;
+  const selectedTodo = selectedIndex >= 0 ? visibleTodos[selectedIndex] ?? null : null;
+  const effectiveSelectedId = selectedTodo?.id ?? null;
+
+  useEffect(() => {
+    if (effectiveSelectedId !== selectedId) {
+      setSelectedId(effectiveSelectedId);
+    }
+  }, [effectiveSelectedId, selectedId]);
+
+  const windowStart = Math.max(
+    0,
+    Math.min(
+      selectedIndex - Math.floor(itemWindow / 2),
+      visibleTodos.length - itemWindow,
+    ),
+  );
+  const windowEnd = Math.min(visibleTodos.length, windowStart + itemWindow);
+  const windowTodos = visibleTodos.slice(windowStart, windowEnd);
+
+  const refresh = async (): Promise<void> => {
+    if (busyRef.current) {
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const loaded = await api.list('all');
+      setTodos(loaded);
+      setHasLoaded(true);
+      setErrorMessage(null);
+      setNotice('已刷新');
+    } catch (error) {
+      setErrorMessage(`刷新失败：${getErrorMessage(error)}`);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const toggleSelected = async (): Promise<void> => {
+    if (selectedTodo === null || busyRef.current) {
+      return;
+    }
+
+    const todo = selectedTodo;
+    busyRef.current = true;
+    setBusy(true);
+    setNotice(null);
+    setErrorMessage(null);
+    try {
+      const updated = await api.update(todo.id, { completed: !todo.completed });
+      setTodos((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setNotice(updated.completed ? '已标记为完成' : '已恢复为待办');
+    } catch (error) {
+      setErrorMessage(`更新失败：${getErrorMessage(error)}`);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const changeFilter = (delta: number): void => {
+    const currentIndex = TODO_FILTERS.indexOf(filter);
+    const nextIndex = (currentIndex + delta + TODO_FILTERS.length) % TODO_FILTERS.length;
+    const nextFilter = TODO_FILTERS[nextIndex];
+    if (nextFilter !== undefined) {
+      setFilter(nextFilter);
+    }
+  };
+
+  const moveSelection = (delta: number): void => {
+    if (visibleTodos.length === 0) {
+      return;
+    }
+    const currentIndex =
+      selectedIndex >= 0 ? selectedIndex : 0;
+    const nextIndex = Math.max(
+      0,
+      Math.min(visibleTodos.length - 1, currentIndex + delta),
+    );
+    const nextTodo = visibleTodos[nextIndex];
+    if (nextTodo !== undefined) {
+      setSelectedId(nextTodo.id);
+    }
+  };
+
+  const handleFormSubmit = async (input: CreateTodoInput): Promise<void> => {
+    if (form === null) {
+      return;
+    }
+
+    if (form.mode === 'create') {
+      const created = await api.create(input);
+      setTodos((current) => [created, ...current.filter((todo) => todo.id !== created.id)]);
+      setFilter('all');
+      setSelectedId(created.id);
+      setForm(null);
+      setErrorMessage(null);
+      setNotice('已新增待办');
+      return;
+    }
+
+    const updated = await api.update(form.todo.id, {
+      title: input.title,
+      description: input.description,
+    });
+    setTodos((current) =>
+      current.map((todo) => (todo.id === updated.id ? updated : todo)),
+    );
+    setForm(null);
+    setErrorMessage(null);
+    setNotice('已保存修改');
+  };
+
+  const handleDeleteConfirm = async (todo: Todo): Promise<void> => {
+    await api.delete(todo.id);
+    setTodos((current) => current.filter((item) => item.id !== todo.id));
+    setDeleteTarget(null);
+    setErrorMessage(null);
+    setNotice(`已删除：${truncateToWidth(todo.title, 24)}`);
+  };
+
+  useInput((input, key) => {
+    if (form !== null || deleteTarget !== null) {
+      return;
+    }
+    if (key.ctrl || key.meta) {
+      return;
+    }
+
+    if (input === 'q' || input === 'Q') {
+      exit();
+      return;
+    }
+    if (loading || busy || busyRef.current) {
+      return;
+    }
+
+    if (key.upArrow || input === 'k') {
+      moveSelection(-1);
+      return;
+    }
+    if (key.downArrow || input === 'j') {
+      moveSelection(1);
+      return;
+    }
+    if (key.leftArrow) {
+      changeFilter(-1);
+      return;
+    }
+    if (key.rightArrow) {
+      changeFilter(1);
+      return;
+    }
+    if (input === ' ') {
+      if (!hasLoaded) {
+        return;
+      }
+      void toggleSelected();
+      return;
+    }
+    if (input === 'a' || input === 'A') {
+      if (!hasLoaded) {
+        return;
+      }
+      setNotice(null);
+      setErrorMessage(null);
+      setForm({ mode: 'create' });
+      return;
+    }
+    if (input === 'e' || input === 'E') {
+      if (hasLoaded && selectedTodo !== null) {
+        setNotice(null);
+        setErrorMessage(null);
+        setForm({ mode: 'edit', todo: selectedTodo });
+      }
+      return;
+    }
+    if (input === 'd' || input === 'D') {
+      if (hasLoaded && selectedTodo !== null) {
+        setNotice(null);
+        setErrorMessage(null);
+        setDeleteTarget(selectedTodo);
+      }
+      return;
+    }
+    if (input === 'r' || input === 'R') {
+      void refresh();
+    }
+  });
+
+  if (form !== null) {
+    return (
+      <TodoForm
+        key={form.mode === 'edit' ? `edit-${form.todo.id}` : 'create'}
+        mode={form.mode}
+        initial={
+          form.mode === 'edit'
+            ? { title: form.todo.title, description: form.todo.description }
+            : undefined
+        }
+        width={frameWidth}
+        onSubmit={handleFormSubmit}
+        onCancel={() => setForm(null)}
+      />
+    );
+  }
+
+  if (deleteTarget !== null) {
+    return (
+      <ConfirmDelete
+        key={`delete-${deleteTarget.id}`}
+        todo={deleteTarget}
+        width={frameWidth}
+        onConfirm={() => handleDeleteConfirm(deleteTarget)}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    );
+  }
+
+  const backendLabel = truncateToWidth(
+    apiBaseUrl.replace(/^https?:\/\//, ''),
+    Math.max(8, contentWidth - 11),
+  );
+  const titleWidth = Math.max(10, contentWidth - 5);
+  const description = selectedTodo?.description
+    ? truncateToWidth(selectedTodo.description, Math.max(10, contentWidth - 8))
+    : '（无）';
+  const emptyMessage = loading
+    ? '正在加载…'
+    : !hasLoaded
+      ? '列表加载失败，按 r 重试'
+      : filter === 'all'
+        ? '还没有 Todo，按 a 新增一个'
+        : '当前筛选下没有 Todo';
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="cyan"
+      paddingX={1}
+      width={frameWidth}
+    >
+      <Box justifyContent="space-between">
+        <Text bold color="cyan">
+          SQS TODO
+        </Text>
+        <Text dimColor>{backendLabel}</Text>
+      </Box>
+
+      <Box marginTop={1} gap={2}>
+        {TODO_FILTERS.map((item) => {
+          const active = item === filter;
+          return (
+            <Text
+              key={item}
+              color={active ? 'cyan' : undefined}
+              bold={active}
+              inverse={active}
+              dimColor={!active}
+            >
+              {` ${FILTER_LABELS[item]} ${counts[item]} `}
+            </Text>
+          );
+        })}
+      </Box>
+
+      <Box marginTop={1} flexDirection="column">
+        <Text dimColor>
+          {windowStart > 0 ? `↑ 上方还有 ${windowStart} 项` : ' '}
+        </Text>
+        <Box
+          height={itemWindow}
+          flexDirection="column"
+          justifyContent={windowTodos.length === 0 ? 'center' : 'flex-start'}
+          alignItems={windowTodos.length === 0 ? 'center' : 'stretch'}
+        >
+          {windowTodos.length === 0 ? (
+            <Text dimColor>{emptyMessage}</Text>
+          ) : (
+            windowTodos.map((todo) => {
+              const isSelected = todo.id === effectiveSelectedId;
+              return (
+                <Box key={todo.id}>
+                  <Text color={isSelected ? 'cyan' : undefined} bold={isSelected}>
+                    {isSelected ? '❯ ' : '  '}
+                  </Text>
+                  <Text color={todo.completed ? 'green' : undefined}>
+                    {todo.completed ? '☑' : '☐'}
+                  </Text>
+                  <Text> </Text>
+                  <Text
+                    color={isSelected ? 'cyan' : todo.completed ? 'green' : undefined}
+                    bold={isSelected}
+                    strikethrough={todo.completed}
+                  >
+                    {truncateToWidth(todo.title, titleWidth)}
+                  </Text>
+                </Box>
+              );
+            })
+          )}
+        </Box>
+        <Text dimColor>
+          {windowEnd < visibleTodos.length
+            ? `↓ 下方还有 ${visibleTodos.length - windowEnd} 项`
+            : ' '}
+        </Text>
+      </Box>
+
+      <Box marginTop={1}>
+        {selectedTodo !== null ? (
+          <Text wrap="truncate-end">
+            <Text bold>描述 </Text>
+            <Text dimColor>{description}</Text>
+          </Text>
+        ) : (
+          <Text> </Text>
+        )}
+      </Box>
+
+      <Box marginTop={1}>
+        {errorMessage !== null ? (
+          <Text color="red">{truncateToWidth(errorMessage, contentWidth)}</Text>
+        ) : busy ? (
+          <Text color="yellow">处理中…</Text>
+        ) : notice !== null ? (
+          <Text color="green">{truncateToWidth(notice, contentWidth)}</Text>
+        ) : (
+          <Text> </Text>
+        )}
+      </Box>
+
+      <Box marginTop={1} flexDirection="column">
+        <Text dimColor>↑↓ 选择 · ←→ 筛选 · 空格 完成</Text>
+        <Text dimColor>a 新增 · e 编辑 · d 删除 · r 刷新 · q 退出</Text>
+      </Box>
+    </Box>
+  );
+}
