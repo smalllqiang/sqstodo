@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Todo } from '../src/domain/todo.js';
+import { normalizeTodoTime, type Todo } from '../src/domain/todo.js';
 import { parseTagExpression } from '../src/domain/tag-filter.js';
 import {
   formatTodoSchedule,
@@ -61,8 +61,8 @@ test('truncateToWidth accounts for wide characters and collapses whitespace', ()
 test('formatTodoSchedule shows the configured start, end and repeat interval', () => {
   assert.equal(
     formatTodoSchedule({
-      startTime: '2026-12-19T09:00',
-      endTime: '2026-12-20T21:00',
+      startTime: normalizeTodoTime('2026-12-19 09:00'),
+      endTime: normalizeTodoTime('2026-12-20 21:00'),
       repeatInterval: 7,
     }),
     '开始 2026-12-19 09:00 · 结束 2026-12-20 21:00 · 每 7 天',
@@ -70,7 +70,7 @@ test('formatTodoSchedule shows the configured start, end and repeat interval', (
   assert.equal(
     formatTodoSchedule({
       startTime: null,
-      endTime: '2026-12-20T21:00',
+      endTime: normalizeTodoTime('2026-12-20 21:00'),
       repeatInterval: null,
     }),
     '结束 2026-12-20 21:00',

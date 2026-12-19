@@ -64,12 +64,18 @@ function toIsoString(value: unknown): string {
   return value instanceof Date ? value.toISOString() : String(value);
 }
 
+function readStoredTime(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const raw = String(value);
+  return normalizeTodoTime(raw) ?? raw;
+}
+
 function rowToTodo(row: SqlRow, userTags: readonly string[], now: Date): Todo {
   const completed = isCompletedValue(row.completed);
-  const startTime =
-    row.start_time === null || row.start_time === undefined ? null : String(row.start_time);
-  const endTime =
-    row.end_time === null || row.end_time === undefined ? null : String(row.end_time);
+  const startTime = readStoredTime(row.start_time);
+  const endTime = readStoredTime(row.end_time);
   const repeatInterval =
     row.repeat_interval === null || row.repeat_interval === undefined
       ? null
@@ -110,7 +116,7 @@ function normalizeStoredTime(
   const normalized = normalizeTodoTime(value);
   if (normalized === null) {
     throw new ValidationError({
-      [field]: `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`,
+      [field]: `${label}格式应为 YYYY-MM-DD HH:mm（可带时区，精确到分）`,
     });
   }
   return normalized;
@@ -298,15 +304,11 @@ export class TodoStore {
       let startTime =
         input.startTime !== undefined
           ? normalizeStoredTime(input.startTime, 'startTime', '开始时间')
-          : currentRow.start_time === null || currentRow.start_time === undefined
-            ? null
-            : String(currentRow.start_time);
+          : readStoredTime(currentRow.start_time);
       let endTime =
         input.endTime !== undefined
           ? normalizeStoredTime(input.endTime, 'endTime', '结束时间')
-          : currentRow.end_time === null || currentRow.end_time === undefined
-            ? null
-            : String(currentRow.end_time);
+          : readStoredTime(currentRow.end_time);
       const repeatInterval =
         input.repeatInterval !== undefined
           ? normalizeStoredRepeatInterval(input.repeatInterval)
@@ -487,6 +489,7 @@ export class TodoStore {
       for (const [name, definition] of TODO_COLUMN_MIGRATIONS) {
         await client.query(`ALTER TABLE todos ADD COLUMN IF NOT EXISTS ${name} ${definition}`);
       }
+      await this.migrateStoredTimes(client);
       await client.query('DELETE FROM todo_tags WHERE tag = ANY($1::text[])', [
         [...TODO_RESERVED_TAGS],
       ]);
@@ -500,6 +503,35 @@ export class TodoStore {
       throw error;
     } finally {
       client.release();
+    }
+  }
+
+  /**
+   * Rewrite legacy timezone-naive schedule times as UTC instants. Naive values
+   * were written in the server local timezone, which is also how
+   * `normalizeTodoTime` interprets them.
+   */
+  private async migrateStoredTimes(client: PoolClient): Promise<void> {
+    const result = await client.query(
+      'SELECT id, start_time, end_time FROM todos WHERE start_time IS NOT NULL OR end_time IS NOT NULL',
+    );
+    for (const row of result.rows as SqlRow[]) {
+      const startRaw = row.start_time;
+      const endRaw = row.end_time;
+      const startTime =
+        startRaw === null || startRaw === undefined ? null : normalizeTodoTime(String(startRaw));
+      const endTime =
+        endRaw === null || endRaw === undefined ? null : normalizeTodoTime(String(endRaw));
+      const nextStart = startTime === null ? startRaw : startTime;
+      const nextEnd = endTime === null ? endRaw : endTime;
+      if (nextStart === startRaw && nextEnd === endRaw) {
+        continue;
+      }
+      await client.query('UPDATE todos SET start_time = $2, end_time = $3 WHERE id = $1', [
+        row.id,
+        nextStart,
+        nextEnd,
+      ]);
     }
   }
 }

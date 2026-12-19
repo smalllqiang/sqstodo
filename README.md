@@ -192,7 +192,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 开始时间、结束时间和循环间隔都是可选的：
 
-- 开始时间和结束时间精确到分，TUI 中输入 `YYYY-MM-DD HH:mm`（例如 `2026-12-19 09:00`）；API 还接受 `YYYY-MM-DDTHH:mm` 和 `YYYYMMDDHHmm`，统一保存为 `YYYY-MM-DDTHH:mm`（不带时区的本地时间）
+- 开始时间和结束时间精确到分；TUI 中按本机时区输入 `YYYY-MM-DD HH:mm`（例如 `2026-12-19 09:00`），列表和编辑表单也按本机时区显示。API 接受 `YYYY-MM-DD HH:mm`、`YYYY-MM-DDTHH:mm` 和 `YYYYMMDDHHmm`，可以在后面附加 `Z` 或 `±HH:mm` / `±HHmm` 时区偏移；统一保存并返回为 UTC 时间 `YYYY-MM-DDTHH:mmZ`。不带时区的 API 输入按服务端所在时区解释，以兼容旧客户端
 - 循环间隔是正整数天数（1 到 36500），TUI 中直接填写天数
 - 设置循环间隔时，开始时间和结束时间至少要填写一个；两者都为空时不能设置循环间隔
 
@@ -233,7 +233,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 ## HTTP API
 
-所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。`createdAt` / `updatedAt` 是 UTC 的 ISO 8601 字符串；`startTime` / `endTime` 是不带时区的本地时间，格式为 `YYYY-MM-DDTHH:mm`（精确到分）。
+所有 JSON 响应都使用 `Content-Type: application/json; charset=utf-8` 并带有 `Cache-Control: no-store`。`createdAt` / `updatedAt` 是 UTC 的 ISO 8601 字符串；`startTime` / `endTime` 是 UTC 的 ISO 8601 分钟精度字符串，格式为 `YYYY-MM-DDTHH:mmZ`（带时区）。
 
 除 `/health` 和 `/health/ready` 外，所有 `/api/*` 接口都要求 `Authorization: Bearer <token>`。缺少或错误 token 返回 401 `UNAUTHORIZED`，响应带 `WWW-Authenticate: Bearer` 头。`/health` 只表示进程存活，不访问数据库；`/health/ready` 会检查数据库连接，数据库不可用时返回 503 `NOT_READY`。
 
@@ -261,8 +261,8 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
       "title": "买牛奶",
       "description": "两盒",
       "completed": false,
-      "startTime": "2026-12-19T09:00",
-      "endTime": "2026-12-20T21:00",
+      "startTime": "2026-12-19T01:00Z",
+      "endTime": "2026-12-20T13:00Z",
       "repeatInterval": 7,
       "tags": ["生活", "未完成的"],
       "createdAt": "2026-12-18T17:58:16.196Z",
@@ -282,8 +282,8 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 {
   "title": "买牛奶",
   "description": "两盒",
-  "startTime": "2026-12-19 09:00",
-  "endTime": "2026-12-20 21:00",
+  "startTime": "2026-12-19T09:00+08:00",
+  "endTime": "2026-12-20T21:00+08:00",
   "repeatInterval": 7,
   "tags": ["生活", "紧急"]
 }
@@ -295,7 +295,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 - `startTime` 可选，字符串或 `null`，开始时间，精确到分
 - `endTime` 可选，字符串或 `null`，结束时间，精确到分
 - `repeatInterval` 可选，正整数或 `null`，循环间隔天数（1 到 36500）；不设置时为 `null`
-- 时间可写成 `YYYY-MM-DD HH:mm`、`YYYY-MM-DDTHH:mm` 或 `YYYYMMDDHHmm`，响应中统一为 `YYYY-MM-DDTHH:mm`
+- 时间可写成 `YYYY-MM-DD HH:mm`、`YYYY-MM-DDTHH:mm` 或 `YYYYMMDDHHmm`，可附加 `Z` 或 `±HH:mm` / `±HHmm` 时区偏移；响应中统一为 UTC 的 `YYYY-MM-DDTHH:mmZ`。不带时区的输入按服务端所在时区解释
 - 设置 `repeatInterval` 时 `startTime` 和 `endTime` 至少要有一个，否则返回校验错误
 - 不接受未列出的字段
 
@@ -308,7 +308,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
   "title": "买两盒牛奶",
   "description": "全脂",
   "completed": true,
-  "startTime": "2026-12-19 09:00",
+  "startTime": "2026-12-19T09:00+08:00",
   "endTime": null,
   "repeatInterval": 7,
   "tags": ["生活", "已完成采购"]
@@ -320,7 +320,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 - `tags` 会整体替换原有的用户标签；传 `[]` 可清空用户标签；系统保留标签始终由系统自动维护，不能通过该字段添加或删除
 - `startTime` / `endTime` 传 `null` 可清空对应时间，传字符串会覆盖原时间
 - `repeatInterval` 传 `null` 可取消循环，传正整数表示每 N 天循环一次
-- 带循环间隔的 Todo 收到 `completed: true` 时，不会变为已完成，而是把 `repeatInterval` 天直接加到已有的开始/结束时间上，响应中的 `completed` 仍为 `false`
+- 带循环间隔的 Todo 收到 `completed: true` 时，不会变为已完成，而是把 `repeatInterval` 天直接加到已有的开始/结束时间上（按 UTC 增加 `repeatInterval × 24` 小时），响应中的 `completed` 仍为 `false`
 - 不接受未列出的字段，空对象 `{}` 会被拒绝
 
 `GET /api/tags` 的响应按使用数量倒序、标签名升序排列：
@@ -504,7 +504,7 @@ test/
 
 - 单用户、单 token，token 拥有全部权限，没有用户账户和权限隔离；
 - 数据库使用初始化时的单一账号，未拆分迁移账号和运行账号；
-- TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间是不带时区的本地时间，精确到分；
+- TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间以 UTC 保存、按本机时区输入和显示，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
 - 生产只通过 Caddy 暴露 `/api`，域名根目录和其他路径暂返回 404，留给后续站点；
 - 没有提供浏览器 Web 界面或 CORS 支持。

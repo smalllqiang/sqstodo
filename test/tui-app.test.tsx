@@ -5,6 +5,7 @@ import {
   addDaysToTodoTime,
   buildTodoTags,
   isReservedTag,
+  normalizeTodoTime,
   type CreateTodoInput,
   type Todo,
   type TodoFilter,
@@ -653,16 +654,16 @@ test('TUI creates a recurring todo and shifts its times when toggled complete', 
     await waitForText(view, '已新增待办');
 
     const created = api.todos[0];
-    assert.equal(created?.startTime, '2026-12-19T09:00');
-    assert.equal(created?.endTime, '2026-12-20T21:00');
+    assert.equal(created?.startTime, normalizeTodoTime('2026-12-19 09:00'));
+    assert.equal(created?.endTime, normalizeTodoTime('2026-12-20 21:00'));
     assert.equal(created?.repeatInterval, 7);
     await waitForText(view, '开始 2026-12-19 09:00 · 结束 2026-12-20 21:00 · 每 7 天');
 
     view.stdin.write(' ');
     await waitForText(view, '已按循环间隔顺延');
     assert.equal(api.todos[0]?.completed, false);
-    assert.equal(api.todos[0]?.startTime, '2026-12-26T09:00');
-    assert.equal(api.todos[0]?.endTime, '2026-12-27T21:00');
+    assert.equal(api.todos[0]?.startTime, normalizeTodoTime('2026-12-26 09:00'));
+    assert.equal(api.todos[0]?.endTime, normalizeTodoTime('2026-12-27 21:00'));
     await waitForText(view, '开始 2026-12-26 09:00 · 结束 2026-12-27 21:00 · 每 7 天');
     await waitForText(view, '#循环的');
     await waitForText(view, '#未完成的');

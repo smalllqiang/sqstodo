@@ -11,7 +11,7 @@ import {
   splitTagText,
   type CreateTodoInput,
 } from '../domain/todo.js';
-import { getErrorMessage } from './format.js';
+import { displayTodoTime, getErrorMessage } from './format.js';
 import { LineInput } from './LineInput.js';
 
 interface TodoFormProps {
@@ -55,9 +55,11 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
   const [description, setDescription] = useState(initial?.description ?? '');
   const [tagsText, setTagsText] = useState(initial?.tags.join(', ') ?? '');
   const [startTimeText, setStartTimeText] = useState(
-    initial?.startTime?.replace('T', ' ') ?? '',
+    initial?.startTime == null ? '' : displayTodoTime(initial.startTime),
   );
-  const [endTimeText, setEndTimeText] = useState(initial?.endTime?.replace('T', ' ') ?? '');
+  const [endTimeText, setEndTimeText] = useState(
+    initial?.endTime == null ? '' : displayTodoTime(initial.endTime),
+  );
   const [repeatIntervalText, setRepeatIntervalText] = useState(
     initial?.repeatInterval === null || initial?.repeatInterval === undefined
       ? ''
@@ -137,7 +139,7 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
     if (normalized === null) {
       return {
         value: null,
-        error: `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`,
+        error: `${label}格式应为 YYYY-MM-DD HH:mm（按本机时区，精确到分）`,
       };
     }
     return { value: normalized, error: null };
@@ -374,7 +376,7 @@ export function TodoForm({ mode, initial, width, onSubmit, onCancel }: TodoFormP
         <Box flexDirection="column">
           <Text dimColor>
             {mode === 'create'
-              ? '时间可留空；设置循环间隔需填写开始或结束时间。'
+              ? '时间可留空，按本机时区输入；设置循环间隔需填写开始或结束时间。'
               : '完成状态请在列表中切换；有循环间隔的 Todo 完成时会自动顺延。'}
           </Text>
           <Text dimColor>

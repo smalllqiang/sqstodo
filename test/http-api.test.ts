@@ -511,8 +511,8 @@ test('system tags change with state and time and can be used for filtering', asy
 
   const scheduledResponse = await call('POST', '/api/todos', {
     title: '远期循环任务',
-    startTime: '9999-01-01 00:00',
-    endTime: '2000-01-01 00:00',
+    startTime: '9999-01-01T00:00Z',
+    endTime: '2000-01-01T00:00Z',
     repeatInterval: 30,
   });
   assert.equal(scheduledResponse.status, 201);
@@ -551,14 +551,14 @@ test('system tags change with state and time and can be used for filtering', asy
 test('schedule fields are normalized and recurring todos shift instead of completing', async () => {
   const createdResponse = await call('POST', '/api/todos', {
     title: '循环待办',
-    startTime: '2026-12-19 09:00',
-    endTime: '202612202100',
+    startTime: '2026-12-19T09:00+08:00',
+    endTime: '202612202100+08:00',
     repeatInterval: 7,
   });
   assert.equal(createdResponse.status, 201);
   const created = await readJson<Todo>(createdResponse);
-  assert.equal(created.startTime, '2026-12-19T09:00');
-  assert.equal(created.endTime, '2026-12-20T21:00');
+  assert.equal(created.startTime, '2026-12-19T01:00Z');
+  assert.equal(created.endTime, '2026-12-20T13:00Z');
   assert.equal(created.repeatInterval, 7);
   assert.equal(created.completed, false);
 
@@ -568,8 +568,8 @@ test('schedule fields are normalized and recurring todos shift instead of comple
   assert.equal(completedResponse.status, 200);
   const shifted = await readJson<Todo>(completedResponse);
   assert.equal(shifted.completed, false);
-  assert.equal(shifted.startTime, '2026-12-26T09:00');
-  assert.equal(shifted.endTime, '2026-12-27T21:00');
+  assert.equal(shifted.startTime, '2026-12-26T01:00Z');
+  assert.equal(shifted.endTime, '2026-12-27T13:00Z');
   assert.equal(shifted.repeatInterval, 7);
 
   const activeResponse = await call('GET', '/api/todos?status=active');
@@ -582,7 +582,7 @@ test('schedule fields are normalized and recurring todos shift instead of comple
 
   const startOnlyResponse = await call('POST', '/api/todos', {
     title: '只有开始时间',
-    startTime: '2026-01-01T08:30',
+    startTime: '2026-01-01T08:30Z',
     repeatInterval: 2,
   });
   const startOnly = await readJson<Todo>(startOnlyResponse);
@@ -590,13 +590,13 @@ test('schedule fields are normalized and recurring todos shift instead of comple
   const shiftedStart = await readJson<Todo>(
     await call('PATCH', `/api/todos/${startOnly.id}`, { completed: true }),
   );
-  assert.equal(shiftedStart.startTime, '2026-01-03T08:30');
+  assert.equal(shiftedStart.startTime, '2026-01-03T08:30Z');
   assert.equal(shiftedStart.endTime, null);
   assert.equal(shiftedStart.completed, false);
 
   const endOnlyResponse = await call('POST', '/api/todos', {
     title: '只有结束时间',
-    endTime: '2026-01-01T18:00',
+    endTime: '2026-01-01T18:00-05:00',
     repeatInterval: 3,
   });
   const endOnly = await readJson<Todo>(endOnlyResponse);
@@ -604,7 +604,7 @@ test('schedule fields are normalized and recurring todos shift instead of comple
     await call('PATCH', `/api/todos/${endOnly.id}`, { completed: true }),
   );
   assert.equal(shiftedEnd.startTime, null);
-  assert.equal(shiftedEnd.endTime, '2026-01-04T18:00');
+  assert.equal(shiftedEnd.endTime, '2026-01-04T23:00Z');
   assert.equal(shiftedEnd.completed, false);
 });
 
@@ -616,11 +616,11 @@ test('schedule validation rejects bad formats and missing start/end for a repeat
     },
     {
       body: { title: '非法开始时间', startTime: '2026-02-30 09:00' },
-      details: { startTime: '开始时间格式应为 YYYY-MM-DD HH:mm（精确到分）' },
+      details: { startTime: '开始时间格式应为 YYYY-MM-DD HH:mm（可带时区，精确到分）' },
     },
     {
       body: { title: '带秒的结束时间', endTime: '2026-01-01 09:00:00' },
-      details: { endTime: '结束时间格式应为 YYYY-MM-DD HH:mm（精确到分）' },
+      details: { endTime: '结束时间格式应为 YYYY-MM-DD HH:mm（可带时区，精确到分）' },
     },
     {
       body: { title: '循环间隔为零', startTime: '2026-01-01 09:00', repeatInterval: 0 },
@@ -647,7 +647,7 @@ test('schedule validation rejects bad formats and missing start/end for a repeat
   const recurring = await readJson<Todo>(
     await call('POST', '/api/todos', {
       title: '循环待办',
-      startTime: '2026-01-01T09:00',
+      startTime: '2026-01-01T09:00Z',
       repeatInterval: 1,
     }),
   );
@@ -663,7 +663,7 @@ test('schedule validation rejects bad formats and missing start/end for a repeat
   const stillThere = await readJson<Todo>(
     await call('GET', `/api/todos/${recurring.id}`),
   );
-  assert.equal(stillThere.startTime, '2026-01-01T09:00');
+  assert.equal(stillThere.startTime, '2026-01-01T09:00Z');
 
   const cleared = await readJson<Todo>(
     await call('PATCH', `/api/todos/${recurring.id}`, {

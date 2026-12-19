@@ -85,15 +85,40 @@ function characterCount(value: string): number {
   return Array.from(value).length;
 }
 
+const SEPARATED_TODO_TIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(Z|[+-]\d{2}:?\d{2})?$/;
+const COMPACT_TODO_TIME_PATTERN =
+  /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(Z|[+-]\d{2}:?\d{2})?$/;
+
 /**
- * Normalize a minute-precision local date-time. Accepted inputs are
- * `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm` and `YYYYMMDDHHmm`; the canonical
- * stored form is `YYYY-MM-DDTHH:mm`. Returns null when the input is invalid.
+ * Parse an optional UTC offset suffix. `undefined` means the input carried no
+ * timezone; `null` means the suffix itself is invalid.
  */
-export function normalizeTodoTime(value: string): string | null {
+function parseTimeZoneOffset(zone: string | undefined): number | null | undefined {
+  if (zone === undefined) {
+    return undefined;
+  }
+  if (zone === 'Z') {
+    return 0;
+  }
+  const match = /^([+-])(\d{2}):?(\d{2})$/.exec(zone);
+  if (match === null) {
+    return null;
+  }
+  const hours = Number(match[2]);
+  const minutes = Number(match[3]);
+  if (hours > 23 || minutes > 59) {
+    return null;
+  }
+  const total = hours * 60 + minutes;
+  return match[1] === '-' ? -total : total;
+}
+
+function parseTodoTime(value: string): number | null {
   const trimmed = value.trim();
-  const separated = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})$/.exec(trimmed);
-  const compact = separated === null ? /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(trimmed) : null;
+  const separated = SEPARATED_TODO_TIME_PATTERN.exec(trimmed);
+  const compact =
+    separated === null ? COMPACT_TODO_TIME_PATTERN.exec(trimmed) : null;
   const match = separated ?? compact;
   if (match === null) {
     return null;
@@ -108,51 +133,81 @@ export function normalizeTodoTime(value: string): string | null {
     return null;
   }
 
+  const offset = parseTimeZoneOffset(match[6]);
+  if (offset === null) {
+    return null;
+  }
+
   // Date.UTC maps years 0-99 to 1900-1999, so set the components explicitly
   // and verify that the calendar date did not roll over.
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute, 0, 0);
+  const wallClock = new Date(0);
+  wallClock.setUTCFullYear(year, month - 1, day);
+  wallClock.setUTCHours(hour, minute, 0, 0);
   if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
+    wallClock.getUTCFullYear() !== year ||
+    wallClock.getUTCMonth() !== month - 1 ||
+    wallClock.getUTCDate() !== day
   ) {
     return null;
   }
 
-  const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
-  return `${pad(year, 4)}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}`;
+  let epochMs: number;
+  if (offset !== undefined) {
+    epochMs = wallClock.getTime() - offset * 60_000;
+  } else {
+    // Naive inputs are interpreted in the timezone of the process handling
+    // them (the server for API requests, the user's machine for the TUI).
+    const local = new Date(0);
+    local.setFullYear(year, month - 1, day);
+    local.setHours(hour, minute, 0, 0);
+    epochMs = local.getTime();
+  }
+  return Number.isFinite(epochMs) ? epochMs : null;
 }
 
-/** Add whole calendar days to a normalized minute-precision date-time. */
-export function addDaysToTodoTime(value: string, days: number): string {
-  const normalized = normalizeTodoTime(value);
-  if (normalized === null) {
-    throw new RangeError('无效的时间格式');
+function formatUtcTodoTime(epochMs: number): string | null {
+  const date = new Date(epochMs);
+  if (Number.isNaN(date.getTime())) {
+    return null;
   }
-  const [datePart, timePart] = normalized.split('T');
-  if (datePart === undefined || timePart === undefined) {
-    throw new RangeError('无效的时间格式');
-  }
-  const [yearText, monthText, dayText] = datePart.split('-');
-  const [hourText, minuteText] = timePart.split(':');
-  const date = new Date(0);
-  date.setUTCFullYear(Number(yearText), Number(monthText) - 1, Number(dayText));
-  date.setUTCHours(Number(hourText), Number(minuteText), 0, 0);
-  date.setUTCDate(date.getUTCDate() + days);
-
   const year = date.getUTCFullYear();
   if (year < 0 || year > 9999) {
-    throw new RangeError('时间超出可表示范围');
+    return null;
   }
   const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
   return `${pad(year, 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(
     date.getUTCHours(),
-  )}:${pad(date.getUTCMinutes())}`;
+  )}:${pad(date.getUTCMinutes())}Z`;
 }
 
-/** Format a Date as the local minute-precision time used by todo schedules. */
+/**
+ * Normalize a minute-precision date-time to the canonical stored form: UTC ISO
+ * 8601 with a trailing `Z`, e.g. `2026-12-19T01:00Z`.
+ *
+ * Accepted inputs are `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm` and
+ * `YYYYMMDDHHmm`, optionally followed by `Z` or a numeric UTC offset such as
+ * `+08:00`. Inputs without a timezone are interpreted in the process local
+ * timezone. Returns null when the input is invalid.
+ */
+export function normalizeTodoTime(value: string): string | null {
+  const epochMs = parseTodoTime(value);
+  return epochMs === null ? null : formatUtcTodoTime(epochMs);
+}
+
+/** Add whole calendar days to a todo date-time. */
+export function addDaysToTodoTime(value: string, days: number): string {
+  const epochMs = parseTodoTime(value);
+  if (epochMs === null) {
+    throw new RangeError('无效的时间格式');
+  }
+  const shifted = formatUtcTodoTime(epochMs + days * 86_400_000);
+  if (shifted === null) {
+    throw new RangeError('时间超出可表示范围');
+  }
+  return shifted;
+}
+
+/** Format a Date as a local minute-precision date-time for TUI display and input. */
 export function formatLocalTodoTime(date: Date): string {
   const pad = (part: number, length = 2): string => String(part).padStart(length, '0');
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(
@@ -175,11 +230,13 @@ export function deriveSystemTags(
     tags.push(TODO_SYSTEM_TAGS.repeating);
   }
 
-  const current = formatLocalTodoTime(now);
-  if (todo.endTime !== null && todo.endTime < current) {
+  const nowMs = now.getTime();
+  const startMs = todo.startTime === null ? null : parseTodoTime(todo.startTime);
+  const endMs = todo.endTime === null ? null : parseTodoTime(todo.endTime);
+  if (endMs !== null && endMs < nowMs) {
     tags.push(TODO_SYSTEM_TAGS.expired);
   }
-  if (todo.startTime !== null && todo.startTime > current) {
+  if (startMs !== null && startMs > nowMs) {
     tags.push(TODO_SYSTEM_TAGS.notStarted);
   }
   return tags;
@@ -319,7 +376,7 @@ function validateTodoTimeField(
   }
   const normalized = normalizeTodoTime(value);
   if (normalized === null) {
-    details[field] = `${label}格式应为 YYYY-MM-DD HH:mm（精确到分）`;
+    details[field] = `${label}格式应为 YYYY-MM-DD HH:mm（可带时区，精确到分）`;
     return undefined;
   }
   return normalized;

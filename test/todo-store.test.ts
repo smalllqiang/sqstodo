@@ -6,6 +6,7 @@ import {
   TODO_RESERVED_TAGS,
   ValidationError,
   isReservedTag,
+  normalizeTodoTime,
 } from '../src/domain/todo.js';
 import { createTestDatabase } from './helpers/test-database.js';
 
@@ -204,12 +205,12 @@ test('opening a database created before tags existed adds the tag table', async 
         '未完成的',
       ]);
       const scheduled = await store.update(todo!.id, {
-        startTime: '2026-01-01 09:00',
-        endTime: '2026-01-02T21:00',
+        startTime: '2026-01-01T09:00+08:00',
+        endTime: '2026-01-02T21:00+08:00',
         repeatInterval: 7,
       });
-      assert.equal(scheduled?.startTime, '2026-01-01T09:00');
-      assert.equal(scheduled?.endTime, '2026-01-02T21:00');
+      assert.equal(scheduled?.startTime, '2026-01-01T01:00Z');
+      assert.equal(scheduled?.endTime, '2026-01-02T13:00Z');
       assert.equal(scheduled?.repeatInterval, 7);
       assert.deepEqual(await store.listTags(), [
         { tag: '循环的', count: 1 },
@@ -230,17 +231,17 @@ test('completing a recurring todo shifts its schedule instead of completing it',
     const recurring = await store.create({
       title: '循环待办',
       description: '',
-      startTime: '2026-12-19 09:00',
-      endTime: '2026-12-20 21:00',
+      startTime: '2026-12-19T09:00+08:00',
+      endTime: '2026-12-20T21:00+08:00',
       repeatInterval: 7,
     });
-    assert.equal(recurring.startTime, '2026-12-19T09:00');
-    assert.equal(recurring.endTime, '2026-12-20T21:00');
+    assert.equal(recurring.startTime, '2026-12-19T01:00Z');
+    assert.equal(recurring.endTime, '2026-12-20T13:00Z');
 
     const shifted = await store.update(recurring.id, { completed: true });
     assert.equal(shifted?.completed, false);
-    assert.equal(shifted?.startTime, '2026-12-26T09:00');
-    assert.equal(shifted?.endTime, '2026-12-27T21:00');
+    assert.equal(shifted?.startTime, '2026-12-26T01:00Z');
+    assert.equal(shifted?.endTime, '2026-12-27T13:00Z');
     assert.deepEqual(
       (await store.list('completed')).map((todo) => todo.id),
       [],
@@ -249,23 +250,23 @@ test('completing a recurring todo shifts its schedule instead of completing it',
     const startOnly = await store.create({
       title: '只有开始时间',
       description: '',
-      startTime: '2026-01-01T08:30',
+      startTime: '2026-01-01T08:30+08:00',
       repeatInterval: 2,
     });
     const shiftedStart = await store.update(startOnly.id, { completed: true });
-    assert.equal(shiftedStart?.startTime, '2026-01-03T08:30');
+    assert.equal(shiftedStart?.startTime, '2026-01-03T00:30Z');
     assert.equal(shiftedStart?.endTime, null);
     assert.equal(shiftedStart?.completed, false);
 
     const endOnly = await store.create({
       title: '只有结束时间',
       description: '',
-      endTime: '2026-01-01T18:00',
+      endTime: '2026-01-01T18:00-05:00',
       repeatInterval: 3,
     });
     const shiftedEnd = await store.update(endOnly.id, { completed: true });
     assert.equal(shiftedEnd?.startTime, null);
-    assert.equal(shiftedEnd?.endTime, '2026-01-04T18:00');
+    assert.equal(shiftedEnd?.endTime, '2026-01-04T23:00Z');
     assert.equal(shiftedEnd?.completed, false);
 
     // Without a repeat interval the normal completion behaviour is unchanged.
@@ -295,11 +296,11 @@ test('creating or updating a repeat interval requires at least one schedule time
     const recurring = await store.create({
       title: '循环待办',
       description: '',
-      startTime: '2026-01-01T09:00',
+      startTime: '2026-01-01T09:00Z',
       repeatInterval: 7,
     });
     await expectRecurrenceError(() => store.update(recurring.id, { startTime: null }));
-    assert.equal((await store.get(recurring.id))?.startTime, '2026-01-01T09:00');
+    assert.equal((await store.get(recurring.id))?.startTime, '2026-01-01T09:00Z');
 
     const cleared = await store.update(recurring.id, {
       startTime: null,
@@ -311,7 +312,7 @@ test('creating or updating a repeat interval requires at least one schedule time
 });
 
 test('system tags reflect completion, recurrence and schedule timing', async () => {
-  let current = new Date(2026, 11, 19, 10, 0, 0);
+  let current = new Date('2026-12-19T10:00:00Z');
   await withStore(
     async (store) => {
       const plain = await store.create({ title: '普通', description: '' });
@@ -331,8 +332,8 @@ test('system tags reflect completion, recurrence and schedule timing', async () 
       const future = await store.create({
         title: '未来',
         description: '',
-        startTime: '2026-12-20T09:00',
-        endTime: '2026-12-21T09:00',
+        startTime: '2026-12-20T09:00+08:00',
+        endTime: '2026-12-21T09:00+08:00',
         repeatInterval: 2,
       });
       assert.deepEqual(future.tags, ['未完成的', '循环的', '未开始的']);
@@ -340,8 +341,8 @@ test('system tags reflect completion, recurrence and schedule timing', async () 
       const past = await store.create({
         title: '过期',
         description: '',
-        startTime: '2026-12-18T09:00',
-        endTime: '2026-12-18T10:00',
+        startTime: '2026-12-18T09:00+08:00',
+        endTime: '2026-12-18T10:00+08:00',
         repeatInterval: 1,
       });
       assert.deepEqual(past.tags, ['未完成的', '循环的', '过期的']);
@@ -349,14 +350,14 @@ test('system tags reflect completion, recurrence and schedule timing', async () 
       const boundary = await store.create({
         title: '边界',
         description: '',
-        startTime: '2026-12-19T10:00',
-        endTime: '2026-12-19T10:00',
+        startTime: '2026-12-19T10:00Z',
+        endTime: '2026-12-19T10:00Z',
       });
       assert.deepEqual(boundary.tags, ['未完成的']);
 
-      current = new Date(2026, 11, 19, 10, 1, 0);
+      current = new Date('2026-12-19T10:01:00Z');
       assert.deepEqual((await store.get(boundary.id))?.tags, ['未完成的', '过期的']);
-      current = new Date(2026, 11, 19, 9, 59, 0);
+      current = new Date('2026-12-19T09:59:00Z');
       assert.deepEqual((await store.get(boundary.id))?.tags, ['未完成的', '未开始的']);
     },
     { now: () => current },
@@ -454,6 +455,59 @@ test('opening a database cleans up reserved tags stored by older versions', asyn
         (result.rows as Array<{ tag: string }>).map((row) => row.tag),
         ['工作'],
       );
+    } finally {
+      await verify.end();
+    }
+  } finally {
+    await db.drop();
+  }
+});
+
+test('opening a database converts legacy timezone-naive schedule times to UTC', async () => {
+  const db = await createTestDatabase();
+  const startTime = normalizeTodoTime('2026-01-01 09:00');
+  const endTime = normalizeTodoTime('2026-01-02T21:00');
+  assert.ok(startTime !== null && endTime !== null);
+  try {
+    const legacy = new Client({ connectionString: db.url });
+    try {
+      await legacy.connect();
+      await legacy.query(`
+        CREATE TABLE todos (
+          id BIGSERIAL PRIMARY KEY,
+          title TEXT NOT NULL CHECK (btrim(title) <> ''),
+          description TEXT NOT NULL DEFAULT '',
+          completed BOOLEAN NOT NULL DEFAULT FALSE,
+          start_time TEXT,
+          end_time TEXT,
+          repeat_interval INTEGER,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        INSERT INTO todos
+          (id, title, description, completed, start_time, end_time, repeat_interval, created_at, updated_at)
+        VALUES
+          (1, '旧待办', '', FALSE, '2026-01-01 09:00', '2026-01-02T21:00', 7,
+           '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      `);
+    } finally {
+      await legacy.end();
+    }
+
+    const store = await TodoStore.open({ connectionString: db.url });
+    try {
+      const todo = await store.get(1);
+      assert.equal(todo?.startTime, startTime);
+      assert.equal(todo?.endTime, endTime);
+    } finally {
+      await store.close();
+    }
+
+    const verify = new Client({ connectionString: db.url });
+    try {
+      await verify.connect();
+      const result = await verify.query('SELECT start_time, end_time FROM todos WHERE id = 1');
+      assert.deepEqual(result.rows[0], { start_time: startTime, end_time: endTime });
     } finally {
       await verify.end();
     }

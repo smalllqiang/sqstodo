@@ -1,5 +1,5 @@
 import stringWidth from 'string-width';
-import type { Todo } from '../domain/todo.js';
+import { formatLocalTodoTime, type Todo } from '../domain/todo.js';
 import { matchesTagExpression, type TagExpression } from '../domain/tag-filter.js';
 
 export function filterTodos(
@@ -59,7 +59,11 @@ export function getErrorMessage(error: unknown): string {
 }
 
 export function displayTodoTime(value: string): string {
-  return value.replace('T', ' ');
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value.replace('T', ' ');
+  }
+  return formatLocalTodoTime(date).replace('T', ' ');
 }
 
 export function formatTodoSchedule(
