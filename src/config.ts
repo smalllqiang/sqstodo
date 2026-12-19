@@ -57,9 +57,7 @@ export function redactDatabaseUrl(databaseUrl: string): string {
 
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const host = env.TODO_HOST?.trim() || DEFAULT_HOST;
-  const databaseUrl = validateDatabaseUrl(
-    env.TODO_DATABASE_URL?.trim() || DEFAULT_DATABASE_URL,
-  );
+  const databaseUrl = readDatabaseUrl(env);
   const apiToken = readApiToken(env);
 
   const rawPort = env.TODO_PORT?.trim();
@@ -75,6 +73,35 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   }
 
   return { host, port, databaseUrl, apiToken };
+}
+
+/**
+ * Read the PostgreSQL connection string. The `_FILE` variant lets Compose
+ * mount the credentials as a secret instead of exposing them in the container
+ * environment.
+ */
+function readDatabaseUrl(env: NodeJS.ProcessEnv): string {
+  const direct = env.TODO_DATABASE_URL?.trim();
+  const urlFile = env.TODO_DATABASE_URL_FILE?.trim();
+  if (direct !== undefined && direct !== '' && urlFile !== undefined && urlFile !== '') {
+    throw new ConfigError('TODO_DATABASE_URL 和 TODO_DATABASE_URL_FILE 只能设置一个');
+  }
+  if (urlFile !== undefined && urlFile !== '') {
+    let rawUrl: string;
+    try {
+      rawUrl = readFileSync(urlFile, 'utf8').trim();
+    } catch {
+      throw new ConfigError(`无法读取 TODO_DATABASE_URL_FILE 指定的文件：${urlFile}`);
+    }
+    try {
+      return validateDatabaseUrl(rawUrl);
+    } catch (error) {
+      throw new ConfigError(
+        `TODO_DATABASE_URL_FILE 不合法：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return validateDatabaseUrl(direct || DEFAULT_DATABASE_URL);
 }
 
 /**

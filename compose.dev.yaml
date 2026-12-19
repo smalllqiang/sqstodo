@@ -1,0 +1,19 @@
+# Local development overlay. Ports are bound to loopback only.
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: sqstodo
+    # A published port is not set up on an internal-only network, so the dev
+    # database also joins edge. Production keeps db on backend only.
+    networks:
+      - backend
+      - edge
+    ports:
+      - "127.0.0.1:55432:5432"
+
+  api:
+    environment:
+      TODO_DATABASE_URL: postgresql://sqstodo:sqstodo@db:5432/sqstodo
+      TODO_API_TOKEN: ${TODO_API_TOKEN:-}
+    ports:
+      - "127.0.0.1:3000:3000"

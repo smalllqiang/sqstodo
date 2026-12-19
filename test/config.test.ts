@@ -113,6 +113,64 @@ test('readServerConfig requires a valid API token', () => {
   }
 });
 
+test('readServerConfig supports a database URL file and rejects conflicting sources', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'sqstodo-database-'));
+  const urlFile = join(directory, 'database_url');
+  try {
+    writeFileSync(urlFile, 'postgresql://user:secret@db.example:5432/todos\n');
+    assert.equal(
+      readServerConfig({
+        TODO_API_TOKEN: TEST_API_TOKEN,
+        TODO_DATABASE_URL_FILE: urlFile,
+      }).databaseUrl,
+      'postgresql://user:secret@db.example:5432/todos',
+    );
+
+    assert.throws(
+      () =>
+        readServerConfig({
+          TODO_API_TOKEN: TEST_API_TOKEN,
+          TODO_DATABASE_URL: 'postgres://user@localhost/todos',
+          TODO_DATABASE_URL_FILE: urlFile,
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /只能设置一个/);
+        return true;
+      },
+    );
+
+    writeFileSync(urlFile, 'not-a-url\n');
+    assert.throws(
+      () =>
+        readServerConfig({
+          TODO_API_TOKEN: TEST_API_TOKEN,
+          TODO_DATABASE_URL_FILE: urlFile,
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /TODO_DATABASE_URL_FILE/);
+        return true;
+      },
+    );
+
+    assert.throws(
+      () =>
+        readServerConfig({
+          TODO_API_TOKEN: TEST_API_TOKEN,
+          TODO_DATABASE_URL_FILE: join(directory, 'missing'),
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /无法读取 TODO_DATABASE_URL_FILE/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('readApiToken supports a token file and rejects conflicting or invalid sources', () => {
   const directory = mkdtempSync(join(tmpdir(), 'sqstodo-token-'));
   const tokenFile = join(directory, 'token');

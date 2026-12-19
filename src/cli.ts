@@ -24,6 +24,7 @@ const USAGE = `SQS TODO — TypeScript + PostgreSQL 的命令行 Todo 工具
   TODO_HOST     后端监听地址，默认 127.0.0.1
   TODO_PORT     后端监听端口，默认 3000
   TODO_DATABASE_URL  PostgreSQL 连接串，默认 postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo
+  TODO_DATABASE_URL_FILE  从文件读取 PostgreSQL 连接串，与 TODO_DATABASE_URL 二选一
   TODO_API_URL  tui 命令连接的后端地址，默认 http://127.0.0.1:3000
   TODO_API_TOKEN  server 和 tui 使用的 Bearer token（至少 32 个可见 ASCII 字符）
   TODO_API_TOKEN_FILE  从文件读取 Bearer token，与 TODO_API_TOKEN 二选一

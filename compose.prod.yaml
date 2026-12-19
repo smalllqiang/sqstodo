@@ -1,0 +1,38 @@
+# Production topology: db and api publish no host ports. Generate the secret
+# files with `npm run secrets:init`.
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  api:
+    environment:
+      TODO_DATABASE_URL_FILE: /run/secrets/database_url
+      TODO_API_TOKEN_FILE: /run/secrets/api_token
+    secrets:
+      - database_url
+      - api_token
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+
+secrets:
+  db_password:
+    file: ./.secrets/db_password
+  database_url:
+    file: ./.secrets/database_url
+  api_token:
+    file: ./.secrets/api_token
+
+volumes:
+  sqstodo-postgres-data:
+    name: sqstodo-prod-postgres-data

@@ -1,0 +1,44 @@
+# Base services shared by compose.dev.yaml and compose.prod.yaml. Credentials
+# are supplied by the selected overlay.
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sqstodo
+      POSTGRES_DB: sqstodo
+    volumes:
+      - sqstodo-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqstodo -d sqstodo"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+    networks:
+      - backend
+    stop_grace_period: 30s
+
+  api:
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      TODO_HOST: 0.0.0.0
+      TODO_PORT: "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "3000"
+    networks:
+      - backend
+      - edge
+    stop_grace_period: 15s
+
+networks:
+  backend:
+    internal: true
+  edge: {}
+
+volumes:
+  sqstodo-postgres-data: {}

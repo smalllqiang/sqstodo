@@ -15,6 +15,7 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - Bearer token 鉴权：除健康检查外的 API 都要求 `Authorization: Bearer <token>`
 - 健康检查：`/health` 用于进程存活检查，`/health/ready` 用于检查数据库连接
+- Docker Compose 容器化：API 镜像、开发栈与生产拓扑分离
 - 后端参数校验和统一的 JSON 错误格式
 - 列表分页窗口：条目较多时自动滚动，并提示上方/下方剩余项数
 
@@ -24,6 +25,7 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - PostgreSQL 17（通过 `pg` 驱动访问，无 ORM）
 - TypeScript 5.9，ESM
 - Node.js 内置 `node:http`，无 Web 框架
+- Docker / Docker Compose
 - Ink 8 + React 19（文本输入框为项目内自实现的 `LineInput`）
 - 测试使用 Node.js 内置的测试运行器（`node:test`）、`tsx` 和 `ink-testing-library`
 
@@ -46,22 +48,60 @@ npm start
 
 ### PostgreSQL 容器
 
-项目根目录的 `docker-compose.yml` 会启动一个 PostgreSQL 17 容器：
+`compose.yaml` 与 `compose.dev.yaml` 提供开发用的 PostgreSQL 17 容器，`npm run db:up` 只启动其中的 `db` 服务：
 
 ```bash
-npm run db:up      # docker compose up -d --wait
-docker compose ps # 查看到 sqstodo-postgres 为 healthy
-npm run db:down    # 停止并移除容器（保留数据卷）
-docker compose down -v  # 同时删除数据卷
+npm run db:up      # 只启动 db 并等待健康检查通过
+docker compose -f compose.yaml -f compose.dev.yaml ps
+npm run db:down    # 停止并移除开发容器（保留数据卷）
+docker compose -f compose.yaml -f compose.dev.yaml down -v  # 同时删除数据卷
 ```
 
-- 容器名：`sqstodo-postgres`
-- 用户 / 密码 / 数据库：`sqstodo` / `sqstodo` / `sqstodo`
-- 宿主机端口：`55432`（映射到容器内 `5432`，避免占用本机 5432）
+- 服务名：`db`
+- 用户 / 密码 / 数据库：`sqstodo` / `sqstodo` / `sqstodo`（仅开发配置）
+- 宿主机端口：`127.0.0.1:55432`，只绑定本机回环地址
 
-需要进入容器检查数据时使用 `docker exec -it sqstodo-postgres psql -U sqstodo -d sqstodo`，无需使用宿主机上的 `psql`。后端和测试都通过 TCP 连接这个容器。
+需要进入容器检查数据时使用：
 
-如果使用其他 PostgreSQL，请通过 `TODO_DATABASE_URL` 指定连接串。旧版 SQLite 文件（`data/todos.db`）不会自动迁移，本版本起后端只使用 PostgreSQL。
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml exec db psql -U sqstodo -d sqstodo
+```
+
+后端和测试都通过 TCP 连接这个容器。如果使用其他 PostgreSQL，请通过 `TODO_DATABASE_URL` 或 `TODO_DATABASE_URL_FILE` 指定连接串。旧版 SQLite 文件（`data/todos.db`）不会自动迁移，本版本起后端只使用 PostgreSQL。
+
+### 容器化开发栈
+
+`compose.dev.yaml` 会同时启动 `db` 和构建好的 `api` 容器：
+
+```bash
+export TODO_API_TOKEN="$(openssl rand -base64 32)"
+npm run compose:dev:up
+npm run tui
+npm run compose:dev:down
+```
+
+- `api` 和 `db` 只发布到 `127.0.0.1:3000` 和 `127.0.0.1:55432`；
+- `api` 通过内部网络访问 `db:5432`；
+- 两个服务都带健康检查，启动命令会等待健康；
+- 未设置 `TODO_API_TOKEN` 时 API 容器会启动失败，TUI 也需要同一个 token；
+- `npm start` 和容器化开发栈都会占用 `127.0.0.1:3000`，二者不能同时使用。
+
+### 容器化生产拓扑
+
+生产配置使用 secret 文件，不发布任何主机端口：
+
+```bash
+npm run secrets:init   # 生成 .secrets/ 下的数据库密码、连接串和 API token
+npm run compose:prod:up
+npm run compose:prod:down
+```
+
+- `.secrets/` 已加入 `.gitignore`；`npm run secrets:init` 写入的 secret 文件权限为 `600`，不会覆盖已有文件；
+- `db_password`、`database_url` 和 `api_token` 分别提供数据库密码、数据库连接串和 API token；
+- 生产脚本使用 Compose 项目名 `sqstodo-prod`，不会替换默认项目名 `sqstodo` 下的开发容器；
+- 生产数据库使用独立数据卷，不复用开发数据卷；
+- 当前不发布 80/443、3000 或 5432，尚未接入反向代理和 TLS，只能通过容器内部网络访问；
+- `db_password` 与 `database_url` 中的密码必须一致；修改后不会自动更新已初始化数据卷中的数据库密码。
 
 ### 分开运行后端和 TUI
 
@@ -176,6 +216,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | `TODO_HOST` | `127.0.0.1` | 后端监听地址 |
 | `TODO_PORT` | `3000` | 后端监听端口 |
 | `TODO_DATABASE_URL` | `postgres://sqstodo:sqstodo@127.0.0.1:55432/sqstodo` | PostgreSQL 连接串，支持 `postgres://` 和 `postgresql://` |
+| `TODO_DATABASE_URL_FILE` | 无 | 从文件读取 PostgreSQL 连接串；与 `TODO_DATABASE_URL` 二选一 |
 | `TODO_API_TOKEN` | 无（必填） | 服务端和 TUI 共用的 Bearer token，至少 32 个可见 ASCII 字符；与 `TODO_API_TOKEN_FILE` 二选一 |
 | `TODO_API_TOKEN_FILE` | 无 | 从文件读取 token，文件内容首尾空白会被去除；与 `TODO_API_TOKEN` 二选一 |
 | `TODO_API_URL` | `http://127.0.0.1:3000` | 仅 `tui` 命令使用，指定要连接的后端地址；可以带路径前缀，但不能带查询参数或 `#` 片段 |
@@ -383,11 +424,17 @@ CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 
 用户标签单独存放在 `todo_tags` 表中，`position` 保留用户标签顺序。系统保留标签不写入数据库，而是在读取 Todo、统计标签或按标签筛选时根据完成状态、循环间隔和当前时间实时计算，因此过期 / 未开始 / 完成状态会随时间或状态变化自动添加或移除。后端启动时会自动创建缺失的表，并为旧表补充 `start_time`、`end_time`、`repeat_interval` 列（使用 `IF NOT EXISTS`），同时清理历史数据中误存的系统保留标签；同一 schema 的并发启动通过 PostgreSQL advisory lock 串行化迁移。写入操作（包括循环顺延的读-改-写）使用事务，更新时对目标行加 `FOR UPDATE` 锁以避免并发覆盖。
 
-默认连接 docker compose 中的 PostgreSQL 容器，数据保存在 compose 的命名卷中；停止容器不会丢失数据，`docker compose down -v` 会清空数据。
+默认连接开发 Compose 中的 PostgreSQL 容器，数据保存在 compose 的命名卷中；停止容器不会丢失数据，`docker compose -f compose.yaml -f compose.dev.yaml down -v` 会清空开发数据。
 
 ## 项目结构
 
 ```text
+Dockerfile               API 镜像（多阶段构建）
+compose.yaml             基础 Compose 服务（db + api）
+compose.dev.yaml         开发 overlay：回环端口和开发凭据
+compose.prod.yaml        生产 overlay：secret、资源限制和独立数据卷
+scripts/
+  init-secrets.mjs       生成生产 secret 文件
 src/
   cli.ts                  命令行入口：start / server / tui
   config.ts               环境变量解析
@@ -412,6 +459,7 @@ src/
 test/
   helpers/
     test-database.ts      为每个测试创建并清理独立的 PostgreSQL schema
+    test-api-token.ts     测试用 API token
   config.test.ts          环境变量解析测试
   http-api.test.ts        HTTP API 集成测试
   shutdown.test.ts        信号处理和退出码测试
@@ -421,7 +469,7 @@ test/
   tui-format.test.ts      TUI 文本截断和筛选辅助测试
 ```
 
-根目录的 `docker-compose.yml` 提供测试和本地运行用的 PostgreSQL 容器。
+`compose.yaml` 与 `compose.dev.yaml` 提供测试和本地运行用的 PostgreSQL 容器，`compose.prod.yaml` 提供不发布主机端口的生产拓扑。
 
 ## 开发脚本
 
@@ -430,8 +478,13 @@ test/
 | `npm start` / `npm run dev` | 使用 `tsx` 启动后端 + TUI |
 | `npm run server` | 使用 `tsx` 只启动后端 |
 | `npm run tui` | 使用 `tsx` 只启动 TUI |
-| `npm run db:up` | 启动 PostgreSQL 容器并等待健康检查通过 |
-| `npm run db:down` | 停止并移除 PostgreSQL 容器（保留数据卷） |
+| `npm run db:up` | 只启动开发 PostgreSQL 容器并等待健康检查通过 |
+| `npm run db:down` | 停止并移除开发容器（保留数据卷） |
+| `npm run compose:dev:up` | 构建镜像并启动开发栈 `db + api`（需要 `TODO_API_TOKEN`） |
+| `npm run compose:dev:down` | 停止并移除开发栈 |
+| `npm run compose:prod:up` | 构建并启动生产拓扑（需要先执行 `npm run secrets:init`） |
+| `npm run compose:prod:down` | 停止并移除生产栈（保留数据卷） |
+| `npm run secrets:init` | 生成生产用的数据库密码、连接串和 API token secret 文件 |
 | `npm test` | 运行测试（需要先执行 `npm run db:up`） |
 | `npm run typecheck` | TypeScript 类型检查（含测试） |
 | `npm run build` | 编译到 `dist/` |
@@ -443,7 +496,8 @@ test/
 这是先完成后端 CRUD 和简易 TUI 的第一阶段版本，目前：
 
 - 单用户、单 token，token 拥有全部权限，没有用户账户和权限隔离；
+- 数据库使用初始化时的单一账号，未拆分迁移账号和运行账号；
 - TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间是不带时区的本地时间，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
-- 后端只提供 HTTP，仓库不包含 TLS 和反向代理配置；
+- 生产 Compose 不发布对外端口，仓库不包含反向代理和 TLS 配置；
 - 没有提供浏览器 Web 界面或 CORS 支持。
