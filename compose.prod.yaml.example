@@ -1,6 +1,8 @@
-# Production topology: only the TLS reverse proxy publishes host ports. db and
-# api stay reachable only on the internal Compose networks. Generate the secret
-# files with `npm run secrets:init`.
+# Production topology template. Copy this file to `compose.prod.yaml` and adjust
+# it for the target environment; `compose.prod.yaml` is ignored by git.
+# Only the TLS reverse proxy publishes host ports. db and api stay reachable
+# only on the internal Compose networks. Generate the secret files with
+# `npm run secrets:init`.
 services:
   db:
     environment:

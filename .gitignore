@@ -4,6 +4,7 @@ data/
 .env
 .env.*
 .secrets/
+compose.prod.yaml
 *.db
 *.db-shm
 *.db-wal

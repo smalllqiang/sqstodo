@@ -92,12 +92,14 @@ npm run compose:dev:down
 
 ```bash
 # 先将 todo.slq.moe 的 DNS 指向服务器，并在防火墙放行 80/443
+cp compose.prod.yaml.example compose.prod.yaml   # 按目标环境修改该文件
 npm run secrets:init   # 生成 .secrets/ 下的数据库密码、连接串和 API token
 npm run compose:prod:up
 npm run compose:prod:down
 ```
 
 - `.secrets/` 已加入 `.gitignore`；`npm run secrets:init` 写入的 secret 文件权限为 `600`，不会覆盖已有文件；
+- 生产 overlay 以 `compose.prod.yaml.example` 为模板，复制为 `compose.prod.yaml` 后再修改；`compose.prod.yaml` 已加入 `.gitignore`，不会被 git 追踪；
 - `db_password`、`database_url` 和 `api_token` 分别提供数据库密码、数据库连接串和 API token；
 - 生产脚本使用 Compose 项目名 `sqstodo-prod`，不会替换默认项目名 `sqstodo` 下的开发容器；
 - 生产数据库使用独立数据卷，不复用开发数据卷；
@@ -229,7 +231,7 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 
 测试使用 `TODO_TEST_DATABASE_URL` 覆盖测试数据库连接串；未设置时使用上述默认连接串，每个测试会创建并清理独立的 schema。
 
-后端和 TUI 缺少有效 token 时都会拒绝启动。默认只监听本机回环地址；公网部署时由 `compose.prod.yaml` 中的 Caddy 终止 HTTPS，并只转发 `/api`。
+后端和 TUI 缺少有效 token 时都会拒绝启动。默认只监听本机回环地址；公网部署时由生产 overlay（从 `compose.prod.yaml.example` 复制出的 `compose.prod.yaml`）中的 Caddy 终止 HTTPS，并只转发 `/api`。
 
 ## HTTP API
 
@@ -439,7 +441,7 @@ Dockerfile               API 镜像（多阶段构建）
 Caddyfile                生产 TLS 反向代理配置：仅转发 /api
 compose.yaml             基础 Compose 服务（db + api）
 compose.dev.yaml         开发 overlay：回环端口和开发凭据
-compose.prod.yaml        生产 overlay：Caddy TLS、secret、资源限制和独立数据卷
+compose.prod.yaml.example 生产 overlay 模板：Caddy TLS、secret、资源限制和独立数据卷
 scripts/
   init-secrets.mjs       生成生产 secret 文件
 src/
@@ -476,7 +478,7 @@ test/
   tui-format.test.ts      TUI 文本截断和筛选辅助测试
 ```
 
-`compose.yaml` 与 `compose.dev.yaml` 提供测试和本地运行用的 PostgreSQL 容器，`compose.prod.yaml` 提供带 Caddy HTTPS 入口、但不发布 api/db 端口的生产拓扑。
+`compose.yaml` 与 `compose.dev.yaml` 提供测试和本地运行用的 PostgreSQL 容器，`compose.prod.yaml.example` 提供带 Caddy HTTPS 入口、但不发布 api/db 端口的生产拓扑模板；使用时复制为 `compose.prod.yaml` 并按目标环境修改。
 
 ## 开发脚本
 
@@ -489,7 +491,7 @@ test/
 | `npm run db:down` | 停止并移除开发容器（保留数据卷） |
 | `npm run compose:dev:up` | 构建镜像并启动开发栈 `db + api`（需要 `TODO_API_TOKEN`） |
 | `npm run compose:dev:down` | 停止并移除开发栈 |
-| `npm run compose:prod:up` | 构建并启动生产拓扑（含 Caddy；需要先执行 `npm run secrets:init` 并配置 DNS） |
+| `npm run compose:prod:up` | 构建并启动生产拓扑（含 Caddy；需要先从 `compose.prod.yaml.example` 复制出 `compose.prod.yaml`、执行 `npm run secrets:init` 并配置 DNS） |
 | `npm run compose:prod:down` | 停止并移除生产栈（保留数据卷） |
 | `npm run secrets:init` | 生成生产用的数据库密码、连接串和 API token secret 文件 |
 | `npm test` | 运行测试（需要先执行 `npm run db:up`） |
