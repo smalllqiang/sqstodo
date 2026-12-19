@@ -11,6 +11,7 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - 系统保留标签：`完成的`、`未完成的`、`循环的`、`过期的`、`未开始的` 由系统自动维护，用户不能手动修改，但和普通标签一样参与筛选与统计
 - 时间计划：可选设置开始时间、结束时间和循环间隔；带循环间隔的 Todo 完成后自动顺延到下一次
 - PostgreSQL 持久化，默认连接 docker compose 启动的 PostgreSQL 容器
+- 版本化数据库迁移：记录已应用的版本，迁移只执行一次，启动时自动把旧数据升级到最新结构
 - TUI 中支持新增、编辑、切换完成状态、设置时间计划、删除（带确认）、标签筛选（单标签与布尔表达式）、刷新；完成状态通过 `完成的` / `未完成的` 标签体现，不再作为主要筛选页签
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - Bearer token 鉴权：除健康检查外的 API 都要求 `Authorization: Bearer <token>`
@@ -54,6 +55,7 @@ npm start
 npm run db:up      # 只启动 db 并等待健康检查通过
 docker compose -f compose.yaml -f compose.dev.yaml ps
 npm run db:down    # 停止并移除开发容器（保留数据卷）
+npm run db:reset   # 删除开发数据卷并重新启动 db（会清空开发数据）
 docker compose -f compose.yaml -f compose.dev.yaml down -v  # 同时删除数据卷
 ```
 
@@ -430,9 +432,30 @@ CREATE TABLE IF NOT EXISTS todo_tags (
 CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 ```
 
-用户标签单独存放在 `todo_tags` 表中，`position` 保留用户标签顺序。系统保留标签不写入数据库，而是在读取 Todo、统计标签或按标签筛选时根据完成状态、循环间隔和当前时间实时计算，因此过期 / 未开始 / 完成状态会随时间或状态变化自动添加或移除。后端启动时会自动创建缺失的表，并为旧表补充 `start_time`、`end_time`、`repeat_interval` 列（使用 `IF NOT EXISTS`），同时清理历史数据中误存的系统保留标签；同一 schema 的并发启动通过 PostgreSQL advisory lock 串行化迁移。写入操作（包括循环顺延的读-改-写）使用事务，更新时对目标行加 `FOR UPDATE` 锁以避免并发覆盖。
+用户标签单独存放在 `todo_tags` 表中，`position` 保留用户标签顺序。系统保留标签不写入数据库，而是在读取 Todo、统计标签或按标签筛选时根据完成状态、循环间隔和当前时间实时计算，因此过期 / 未开始 / 完成状态会随时间或状态变化自动添加或移除。写入操作（包括循环顺延的读-改-写）使用事务，更新时对目标行加 `FOR UPDATE` 锁以避免并发覆盖。
 
 默认连接开发 Compose 中的 PostgreSQL 容器，数据保存在 compose 的命名卷中；停止容器不会丢失数据，`docker compose -f compose.yaml -f compose.dev.yaml down -v` 会清空开发数据。
+
+### 数据库迁移
+
+数据库结构使用带版本号的迁移维护，执行器在 `src/backend/migrator.ts`，迁移文件在 `src/backend/migrations/`。已应用的版本记录在 `schema_migrations` 表中（`version`、`name`、`applied_at`）。后端启动时会自动执行所有待应用的迁移；一次运行中的全部待执行迁移在同一事务内完成，并用 PostgreSQL advisory lock 按 schema 串行化，因此并发启动不会重复执行，迁移失败时会回滚且不记录版本。
+
+当前迁移：
+
+| 版本 | 名称 | 内容 |
+| --- | --- | --- |
+| 1 | `baseline` | 创建 `todos` / `todo_tags` 及索引；为旧表补充 `start_time`、`end_time`、`repeat_interval` 列（`ADD COLUMN IF NOT EXISTS` 仅用于兼容旧结构） |
+| 2 | `normalize_stored_times` | 把旧版本写入的无时区计划时间转换为 UTC |
+| 3 | `remove_reserved_tags` | 清理旧版本可能误存的系统保留标签 |
+
+也可以显式执行或查看迁移状态：
+
+```bash
+npm run db:migrate   # 执行待应用的迁移（启动后端时也会自动执行）
+npm run db:status    # 查看每个版本的已应用 / 待执行状态
+```
+
+新增结构变化时，在 `src/backend/migrations/` 追加下一个版本号的迁移并加入 `MIGRATIONS` 列表，不要修改已经应用过的旧迁移。迁移只做向前迁移，不提供 `down` 脚本；开发阶段如果需要清空并重建数据，使用 `npm run db:reset`（会删除开发数据卷）。
 
 ## 项目结构
 
@@ -445,7 +468,7 @@ compose.prod.yaml.example 生产 overlay 模板：Caddy TLS、secret、资源限
 scripts/
   init-secrets.mjs       生成生产 secret 文件
 src/
-  cli.ts                  命令行入口：start / server / tui
+  cli.ts                  命令行入口：start / server / tui / migrate / migrate:status
   config.ts               环境变量解析
   auth.ts                 API token 校验与 Bearer 请求判断
   shutdown.ts             SIGINT/SIGTERM 处理与退出码
@@ -454,6 +477,12 @@ src/
     tag-filter.ts         标签布尔表达式解析与求值
   backend/
     todo-store.ts         pg（PostgreSQL）数据访问层
+    migrator.ts           版本化迁移执行器与状态查询
+    migrations/           按版本排列的数据库迁移
+      0001-baseline.ts
+      0002-normalize-stored-times.ts
+      0003-remove-reserved-tags.ts
+      index.ts            迁移列表（新迁移追加到这里）
     http-server.ts        HTTP 路由、请求解析、错误响应
     start.ts              后端启动与优雅关闭
   tui/
@@ -471,6 +500,7 @@ test/
     test-api-token.ts     测试用 API token
   config.test.ts          环境变量解析测试
   http-api.test.ts        HTTP API 集成测试
+  migrations.test.ts      迁移顺序、回滚、并发和版本记录测试
   shutdown.test.ts        信号处理和退出码测试
   todo-store.test.ts      PostgreSQL 存储测试
   tui-app.test.tsx        TUI 按键和交互测试
@@ -489,6 +519,9 @@ test/
 | `npm run tui` | 使用 `tsx` 只启动 TUI |
 | `npm run db:up` | 只启动开发 PostgreSQL 容器并等待健康检查通过 |
 | `npm run db:down` | 停止并移除开发容器（保留数据卷） |
+| `npm run db:reset` | 删除开发数据卷并重新启动 PostgreSQL 容器（会清空开发数据） |
+| `npm run db:migrate` | 执行待应用的数据库迁移（不启动后端） |
+| `npm run db:status` | 查看数据库迁移状态 |
 | `npm run compose:dev:up` | 构建镜像并启动开发栈 `db + api`（需要 `TODO_API_TOKEN`） |
 | `npm run compose:dev:down` | 停止并移除开发栈 |
 | `npm run compose:prod:up` | 构建并启动生产拓扑（含 Caddy；需要先从 `compose.prod.yaml.example` 复制出 `compose.prod.yaml`、执行 `npm run secrets:init` 并配置 DNS） |
@@ -506,6 +539,7 @@ test/
 
 - 单用户、单 token，token 拥有全部权限，没有用户账户和权限隔离；
 - 数据库使用初始化时的单一账号，未拆分迁移账号和运行账号；
+- 数据库迁移只支持向前迁移，没有 `down` 回滚脚本；开发库可重置，共享或生产库改结构前应先备份；
 - TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间以 UTC 保存、按本机时区输入和显示，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
 - 生产只通过 Caddy 暴露 `/api`，域名根目录和其他路径暂返回 404，留给后续站点；

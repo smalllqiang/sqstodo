@@ -80,7 +80,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
  * mount the credentials as a secret instead of exposing them in the container
  * environment.
  */
-function readDatabaseUrl(env: NodeJS.ProcessEnv): string {
+export function readDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const direct = env.TODO_DATABASE_URL?.trim();
   const urlFile = env.TODO_DATABASE_URL_FILE?.trim();
   if (direct !== undefined && direct !== '' && urlFile !== undefined && urlFile !== '') {

@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { Pool } from 'pg';
+import { MIGRATIONS } from './backend/migrations/index.js';
+import { getMigrationStatus, runMigrations } from './backend/migrator.js';
 import { startTodoServer, type StartedTodoServer } from './backend/start.js';
 import {
   ConfigError,
   readApiBaseUrl,
   readApiToken,
+  readDatabaseUrl,
   readServerConfig,
   redactDatabaseUrl,
 } from './config.js';
@@ -17,6 +21,8 @@ const USAGE = `SQS TODO — TypeScript + PostgreSQL 的命令行 Todo 工具
   sqstodo [start]    启动内置后端并打开 TUI（默认命令）
   sqstodo server     只启动后端 HTTP API
   sqstodo tui        连接已有后端并打开 TUI
+  sqstodo migrate    执行待应用的数据库迁移
+  sqstodo migrate:status  查看数据库迁移状态
   sqstodo --help     显示本帮助
   sqstodo --version  显示版本号
 
@@ -185,6 +191,42 @@ async function runTuiOnly(): Promise<number> {
   return shutdown.exitCode();
 }
 
+async function withDatabasePool<T>(run: (pool: Pool) => Promise<T>): Promise<T> {
+  const pool = new Pool({ connectionString: readDatabaseUrl() });
+  try {
+    return await run(pool);
+  } finally {
+    await pool.end();
+  }
+}
+
+async function runMigrationCommand(): Promise<number> {
+  const applied = await withDatabasePool((pool) => runMigrations(pool, MIGRATIONS));
+  if (applied.length === 0) {
+    console.log('数据库已是最新，没有待执行的迁移。');
+  } else {
+    console.log(`已应用 ${applied.length} 个数据库迁移：`);
+    for (const migration of applied) {
+      console.log(`  ${migration.version} ${migration.name}`);
+    }
+  }
+  return 0;
+}
+
+async function runMigrationStatusCommand(): Promise<number> {
+  const status = await withDatabasePool((pool) => getMigrationStatus(pool, MIGRATIONS));
+  const pending = status.filter((entry) => entry.appliedAt === null);
+  console.log(
+    `数据库迁移状态：共 ${status.length} 个，已应用 ${status.length - pending.length} 个，待执行 ${pending.length} 个。`,
+  );
+  for (const entry of status) {
+    const state =
+      entry.appliedAt === null ? '待执行' : `已应用（${entry.appliedAt}）`;
+    console.log(`  [${entry.appliedAt === null ? ' ' : 'x'}] ${entry.version} ${entry.name}  ${state}`);
+  }
+  return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command = 'start', ...rest] = argv;
 
@@ -208,6 +250,12 @@ async function main(argv: string[]): Promise<number> {
   }
   if (command === 'tui') {
     return runTuiOnly();
+  }
+  if (command === 'migrate') {
+    return runMigrationCommand();
+  }
+  if (command === 'migrate:status') {
+    return runMigrationStatusCommand();
   }
   throw new CliError(`未知命令：${command}\n\n${USAGE}`);
 }

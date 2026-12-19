@@ -1,4 +1,6 @@
 import { Pool, type PoolClient } from 'pg';
+import { MIGRATIONS } from './migrations/index.js';
+import { runMigrations } from './migrator.js';
 import type {
   CreateTodoInput,
   Todo,
@@ -7,7 +9,6 @@ import type {
   UpdateTodoInput,
 } from '../domain/todo.js';
 import {
-  TODO_RESERVED_TAGS,
   ValidationError,
   addDaysToTodoTime,
   buildTodoTags,
@@ -17,42 +18,11 @@ import {
   recurrenceInvariantError,
 } from '../domain/todo.js';
 
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS todos (
-    id BIGSERIAL PRIMARY KEY,
-    title TEXT NOT NULL CHECK (btrim(title) <> ''),
-    description TEXT NOT NULL DEFAULT '',
-    completed BOOLEAN NOT NULL DEFAULT FALSE,
-    start_time TEXT,
-    end_time TEXT,
-    repeat_interval INTEGER,
-    created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_todos_completed ON todos (completed);
-
-  CREATE TABLE IF NOT EXISTS todo_tags (
-    todo_id BIGINT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
-    tag TEXT NOT NULL CHECK (btrim(tag) <> ''),
-    position INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (todo_id, tag)
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
-`;
-
 const LIST_QUERIES: Record<TodoFilter, string> = {
   all: 'SELECT * FROM todos ORDER BY created_at DESC, id DESC',
   active: 'SELECT * FROM todos WHERE completed = FALSE ORDER BY created_at DESC, id DESC',
   completed: 'SELECT * FROM todos WHERE completed = TRUE ORDER BY created_at DESC, id DESC',
 };
-
-const TODO_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
-  ['start_time', 'TEXT'],
-  ['end_time', 'TEXT'],
-  ['repeat_interval', 'INTEGER'],
-];
 
 type SqlRow = Record<string, unknown>;
 
@@ -189,7 +159,7 @@ export class TodoStore {
 
     const store = new TodoStore(pool, ownsPool, now);
     try {
-      await store.migrate();
+      await runMigrations(pool, MIGRATIONS);
     } catch (error) {
       if (ownsPool) {
         await store.endOwnedPool();
@@ -474,64 +444,5 @@ export class TodoStore {
   ): Promise<void> {
     await client.query('DELETE FROM todo_tags WHERE todo_id = $1', [todoId]);
     await this.insertTags(client, todoId, tags);
-  }
-
-  private async migrate(): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      // Serialize schema changes for the same schema. Concurrent test schemas
-      // get their own lock, so they do not block each other.
-      await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext('sqstodo_schema:' || current_schema()))",
-      );
-      await client.query(SCHEMA);
-      for (const [name, definition] of TODO_COLUMN_MIGRATIONS) {
-        await client.query(`ALTER TABLE todos ADD COLUMN IF NOT EXISTS ${name} ${definition}`);
-      }
-      await this.migrateStoredTimes(client);
-      await client.query('DELETE FROM todo_tags WHERE tag = ANY($1::text[])', [
-        [...TODO_RESERVED_TAGS],
-      ]);
-      await client.query('COMMIT');
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
-        // Ignore rollback failures; the original error is more useful.
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
-
-  /**
-   * Rewrite legacy timezone-naive schedule times as UTC instants. Naive values
-   * were written in the server local timezone, which is also how
-   * `normalizeTodoTime` interprets them.
-   */
-  private async migrateStoredTimes(client: PoolClient): Promise<void> {
-    const result = await client.query(
-      'SELECT id, start_time, end_time FROM todos WHERE start_time IS NOT NULL OR end_time IS NOT NULL',
-    );
-    for (const row of result.rows as SqlRow[]) {
-      const startRaw = row.start_time;
-      const endRaw = row.end_time;
-      const startTime =
-        startRaw === null || startRaw === undefined ? null : normalizeTodoTime(String(startRaw));
-      const endTime =
-        endRaw === null || endRaw === undefined ? null : normalizeTodoTime(String(endRaw));
-      const nextStart = startTime === null ? startRaw : startTime;
-      const nextEnd = endTime === null ? endRaw : endTime;
-      if (nextStart === startRaw && nextEnd === endRaw) {
-        continue;
-      }
-      await client.query('UPDATE todos SET start_time = $2, end_time = $3 WHERE id = $1', [
-        row.id,
-        nextStart,
-        nextEnd,
-      ]);
-    }
   }
 }
