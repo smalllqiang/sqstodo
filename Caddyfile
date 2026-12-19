@@ -1,0 +1,19 @@
+# Production TLS terminator. Only /api is forwarded to the API container; the
+# domain root and all other paths are intentionally left free for other sites.
+{$TODO_DOMAIN:todo.slq.moe} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy api:3000
+	}
+
+	# Reserved for other services. Never fall through to the API by default.
+	handle {
+		respond "Not Found" 404
+	}
+}

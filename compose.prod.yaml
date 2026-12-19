@@ -1,4 +1,5 @@
-# Production topology: db and api publish no host ports. Generate the secret
+# Production topology: only the TLS reverse proxy publishes host ports. db and
+# api stay reachable only on the internal Compose networks. Generate the secret
 # files with `npm run secrets:init`.
 services:
   db:
@@ -25,6 +26,30 @@ services:
           cpus: "1.0"
           memory: 256M
 
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      TODO_DOMAIN: ${TODO_DOMAIN:-todo.slq.moe}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
 secrets:
   db_password:
     file: ./.secrets/db_password
@@ -36,3 +61,7 @@ secrets:
 volumes:
   sqstodo-postgres-data:
     name: sqstodo-prod-postgres-data
+  caddy-data:
+    name: sqstodo-prod-caddy-data
+  caddy-config:
+    name: sqstodo-prod-caddy-config

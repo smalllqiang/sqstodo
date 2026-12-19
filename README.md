@@ -15,7 +15,7 @@ TUI 通过 HTTP API 访问后端，不直接读写数据库，因此既可以一
 - TUI 可连接本机或远程后端（`TODO_API_URL`）
 - Bearer token 鉴权：除健康检查外的 API 都要求 `Authorization: Bearer <token>`
 - 健康检查：`/health` 用于进程存活检查，`/health/ready` 用于检查数据库连接
-- Docker Compose 容器化：API 镜像、开发栈与生产拓扑分离
+- Docker Compose 容器化：API 镜像、开发栈与生产拓扑分离；生产环境由 Caddy 自动申请证书并提供 HTTPS
 - 后端参数校验和统一的 JSON 错误格式
 - 列表分页窗口：条目较多时自动滚动，并提示上方/下方剩余项数
 
@@ -88,9 +88,10 @@ npm run compose:dev:down
 
 ### 容器化生产拓扑
 
-生产配置使用 secret 文件，不发布任何主机端口：
+生产配置使用 secret 文件，由 Caddy 对外提供 HTTPS，数据库和 API 不发布主机端口：
 
 ```bash
+# 先将 todo.slq.moe 的 DNS 指向服务器，并在防火墙放行 80/443
 npm run secrets:init   # 生成 .secrets/ 下的数据库密码、连接串和 API token
 npm run compose:prod:up
 npm run compose:prod:down
@@ -100,7 +101,11 @@ npm run compose:prod:down
 - `db_password`、`database_url` 和 `api_token` 分别提供数据库密码、数据库连接串和 API token；
 - 生产脚本使用 Compose 项目名 `sqstodo-prod`，不会替换默认项目名 `sqstodo` 下的开发容器；
 - 生产数据库使用独立数据卷，不复用开发数据卷；
-- 当前不发布 80/443、3000 或 5432，尚未接入反向代理和 TLS，只能通过容器内部网络访问；
+- 只有 `caddy` 发布 `80/tcp`、`443/tcp` 和 `443/udp`；`api` 和 `db` 仍只在 Compose 内部网络中可达，3000 和 5432 不发布到主机；
+- Caddy 为 `todo.slq.moe` 自动申请和续期证书，HTTP 请求自动跳转到 HTTPS；证书和 Caddy 状态保存在命名卷 `sqstodo-prod-caddy-data` / `sqstodo-prod-caddy-config` 中；
+- Caddy 只把 `/api` 和 `/api/*` 转发到 `api:3000`，路径保持不变；域名根目录和其他路径目前返回 404，预留给其他服务；
+- `/health` 和 `/health/ready` 不通过 Caddy 暴露，只供容器内部健康检查使用；
+- 可用 `TODO_DOMAIN` 覆盖 Caddy 使用的域名，默认 `todo.slq.moe`；
 - `db_password` 与 `database_url` 中的密码必须一致；修改后不会自动更新已初始化数据卷中的数据库密码。
 
 ### 分开运行后端和 TUI
@@ -220,10 +225,11 @@ TODO_API_URL=http://127.0.0.1:3001 npm run tui
 | `TODO_API_TOKEN` | 无（必填） | 服务端和 TUI 共用的 Bearer token，至少 32 个可见 ASCII 字符；与 `TODO_API_TOKEN_FILE` 二选一 |
 | `TODO_API_TOKEN_FILE` | 无 | 从文件读取 token，文件内容首尾空白会被去除；与 `TODO_API_TOKEN` 二选一 |
 | `TODO_API_URL` | `http://127.0.0.1:3000` | 仅 `tui` 命令使用，指定要连接的后端地址；可以带路径前缀，但不能带查询参数或 `#` 片段 |
+| `TODO_DOMAIN` | `todo.slq.moe` | 仅生产 Compose 使用，Caddy 站点域名，用于自动申请 HTTPS 证书 |
 
 测试使用 `TODO_TEST_DATABASE_URL` 覆盖测试数据库连接串；未设置时使用上述默认连接串，每个测试会创建并清理独立的 schema。
 
-后端和 TUI 缺少有效 token 时都会拒绝启动。默认只监听本机回环地址；仓库未包含 TLS 和反向代理配置，面向公网使用时需要在反向代理上终止 HTTPS。
+后端和 TUI 缺少有效 token 时都会拒绝启动。默认只监听本机回环地址；公网部署时由 `compose.prod.yaml` 中的 Caddy 终止 HTTPS，并只转发 `/api`。
 
 ## HTTP API
 
@@ -430,9 +436,10 @@ CREATE INDEX IF NOT EXISTS idx_todo_tags_tag ON todo_tags (tag);
 
 ```text
 Dockerfile               API 镜像（多阶段构建）
+Caddyfile                生产 TLS 反向代理配置：仅转发 /api
 compose.yaml             基础 Compose 服务（db + api）
 compose.dev.yaml         开发 overlay：回环端口和开发凭据
-compose.prod.yaml        生产 overlay：secret、资源限制和独立数据卷
+compose.prod.yaml        生产 overlay：Caddy TLS、secret、资源限制和独立数据卷
 scripts/
   init-secrets.mjs       生成生产 secret 文件
 src/
@@ -469,7 +476,7 @@ test/
   tui-format.test.ts      TUI 文本截断和筛选辅助测试
 ```
 
-`compose.yaml` 与 `compose.dev.yaml` 提供测试和本地运行用的 PostgreSQL 容器，`compose.prod.yaml` 提供不发布主机端口的生产拓扑。
+`compose.yaml` 与 `compose.dev.yaml` 提供测试和本地运行用的 PostgreSQL 容器，`compose.prod.yaml` 提供带 Caddy HTTPS 入口、但不发布 api/db 端口的生产拓扑。
 
 ## 开发脚本
 
@@ -482,7 +489,7 @@ test/
 | `npm run db:down` | 停止并移除开发容器（保留数据卷） |
 | `npm run compose:dev:up` | 构建镜像并启动开发栈 `db + api`（需要 `TODO_API_TOKEN`） |
 | `npm run compose:dev:down` | 停止并移除开发栈 |
-| `npm run compose:prod:up` | 构建并启动生产拓扑（需要先执行 `npm run secrets:init`） |
+| `npm run compose:prod:up` | 构建并启动生产拓扑（含 Caddy；需要先执行 `npm run secrets:init` 并配置 DNS） |
 | `npm run compose:prod:down` | 停止并移除生产栈（保留数据卷） |
 | `npm run secrets:init` | 生成生产用的数据库密码、连接串和 API token secret 文件 |
 | `npm test` | 运行测试（需要先执行 `npm run db:up`） |
@@ -499,5 +506,5 @@ test/
 - 数据库使用初始化时的单一账号，未拆分迁移账号和运行账号；
 - TUI 只管理标题、描述、标签、时间计划和完成状态，没有优先级和提醒；开始/结束时间是不带时区的本地时间，精确到分；
 - TUI 每次操作后直接使用接口返回的数据更新本地列表，按 `r` 可重新拉取全部数据；
-- 生产 Compose 不发布对外端口，仓库不包含反向代理和 TLS 配置；
+- 生产只通过 Caddy 暴露 `/api`，域名根目录和其他路径暂返回 404，留给后续站点；
 - 没有提供浏览器 Web 界面或 CORS 支持。
